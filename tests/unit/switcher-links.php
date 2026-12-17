@@ -22,6 +22,11 @@
  * 結束碼：0 全部通過；1 有失敗；2 找不到 TranslatePress（略過）。
  */
 
+// 只准命令列執行（避免被當成網頁直接存取）
+if ( 'cli' !== PHP_SAPI ) {
+    exit;
+}
+
 error_reporting( E_ALL );
 
 /* ───────────── 找 TranslatePress ───────────── */
