@@ -92,6 +92,11 @@ function apply_filters( $tag, $value, ...$rest ) {
 function add_shortcode( $tag, $cb ) {}
 function is_admin() { return false; }
 function is_multisite() { return false; }
+function get_current_blog_id() { return 1; } // TranslatePress 3.4 起 URL 轉換器建構時會取用
+function did_action( $tag ) { return 1; }    // 模擬前台渲染時點：wp_loaded 等核心動作都已觸發
+function wp_allowed_protocols() {           // WordPress 預設清單；TranslatePress 3.4 剝標記時會檢查
+    return [ 'http', 'https', 'ftp', 'ftps', 'mailto', 'news', 'irc', 'irc6', 'ircs', 'gopher', 'nntp', 'feed', 'telnet', 'mms', 'rtsp', 'sms', 'svn', 'tel', 'fax', 'xmpp', 'webcal', 'urn' ];
+}
 function current_user_can( $cap ) { return false; }
 function get_locale() { return 'zh_TW'; }
 function get_option( $name, $default = false ) {
