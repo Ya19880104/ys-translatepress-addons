@@ -2,6 +2,21 @@
 
 本檔案記錄所有重要變更，格式依循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [Unreleased] — 修正：語言切換器切到其他語言後切不回預設語言
+
+### 修正
+- **語言切換器 `[ys_language_switcher]` 在非預設語言頁切不回預設語言**：TranslatePress 的「強制自訂連結使用目前語言」（預設開啟）會在非預設語言頁，把沒有語言前綴的站內連結改寫成目前語言；切換器指向預設語言的連結（例如英文頁上的「繁體中文」）因此仍指向 `/en/...`。預設語言使用子目錄（如 `/zh/`）或開啟翻譯網址 slug 時同樣受影響。現比照 TranslatePress 自身的切換器處理：
+  - 非預設語言頁的切換器連結帶 TranslatePress 的「已處理」標記，TranslatePress 不再改寫，並在輸出頁面時自行移除標記（不會出現在網址上）；預設語言頁不加標記。
+  - 切換器外層加上 `data-no-translation`。
+  - 五種樣式（下拉、並排、彈出、浮動、地圖）皆適用；全站浮動切換器同樣修正。
+- 重導、hreflang、sitemap 使用的語言網址維持不帶標記，行為不變。
+
+### 變更
+- 切換器外層加上 `data-no-translation` 後，TranslatePress 不再翻譯切換器內的語言名稱（與 TranslatePress 自身切換器相同）。要調整語言顯示名稱，請用「語言切換器 → 語言名稱自訂」。
+
+### 新增
+- 單元測試 `tests/unit/switcher-links.php`（不需 WordPress，需 TranslatePress 原始碼）：載入 TranslatePress 實際的網址轉換與輸出連結處理，驗證切換器各語言連結、目前語言標示、強制自訂連結開／關、預設語言子目錄、翻譯網址 slug 開／關、gettext 區塊內、不同頁面各自的連結，以及輸出不殘留標記。執行：`php tests/unit/switcher-links.php --tp=<translatepress-multilingual 目錄>`。
+
 ## [0.18.1] - 2026-09-01 — 修正：翻譯編輯器預覽不再被內容語言規則重導
 
 ### 修正

@@ -15,6 +15,14 @@ defined( 'ABSPATH' ) || exit;
 
 class YSTPAddonsTP {
 
+    /**
+     * TranslatePress 的「連結已處理」標記
+     *
+     * 帶此標記的站內連結不會被 TranslatePress「強制自訂連結使用目前語言」改寫，
+     * TranslatePress 處理頁面輸出時會自行剝除標記。
+     */
+    public const TP_LINK_PROCESSED_MARK = '#TRPLINKPROCESSED';
+
     /** @var object|null TRP 主實例快取 */
     private static ?object $trp = null;
 
@@ -129,6 +137,9 @@ class YSTPAddonsTP {
     /**
      * 將任意 URL 轉為指定語言版本
      *
+     * 回傳乾淨網址（不帶 TranslatePress 標記），供重導、hreflang、sitemap 等使用。
+     * 要輸出成頁面 <a href> 的語言連結（如語言切換器）請改用 link_url_for_language()。
+     *
      * @param string      $language 目標語言碼
      * @param string|null $url      原始 URL（null = 當前頁）
      */
@@ -139,10 +150,34 @@ class YSTPAddonsTP {
             $result = $converter->get_url_for_language( $language, $url, '' );
             if ( is_string( $result ) && '' !== $result ) {
                 // 防禦性去除可能殘留的內部標記
-                return str_replace( '#TRPLINKPROCESSED', '', $result );
+                return str_replace( self::TP_LINK_PROCESSED_MARK, '', $result );
             }
         }
         return $url ?? home_url( '/' );
+    }
+
+    /**
+     * 頁面連結（<a href>）用的語言 URL
+     *
+     * TranslatePress 開啟「強制自訂連結使用目前語言」（force-language-to-custom-links，預設開啟）時，
+     * 會在非預設語言頁把「沒有語言前綴（或為預設語言前綴）」的站內連結改寫成目前語言；
+     * 語言切換器指向預設語言的連結因此被改回目前語言，造成切不回預設語言。
+     *
+     * 比照 TranslatePress 自身的切換器：非預設語言頁附加「已處理」標記，TranslatePress 便不改寫
+     * 此連結，並於處理頁面輸出時自行剝除標記。預設語言頁不附加——TranslatePress 在預設語言頁
+     * 不會把切換器連結改成別的語言，且不一定處理輸出，附加的標記會殘留在網址上。
+     *
+     * 只可用於頁面上的連結；重導、hreflang、sitemap 請用 url_for_language()。
+     *
+     * @param string      $language 目標語言碼
+     * @param string|null $url      原始 URL（null = 當前頁）
+     */
+    public static function link_url_for_language( string $language, ?string $url = null ): string {
+        $result = self::url_for_language( $language, $url );
+        if ( self::current_language() === self::default_language() ) {
+            return $result;
+        }
+        return $result . self::TP_LINK_PROCESSED_MARK;
     }
 
     /**
@@ -206,6 +241,9 @@ class YSTPAddonsTP {
     /**
      * 語言切換器資料（當前頁面在各語言的 URL）
      *
+     * `url` 為頁面連結用（見 link_url_for_language()：非預設語言頁帶 TranslatePress 標記，
+     * 由 TranslatePress 輸出時剝除），只可輸出成 <a href>，不可拿來重導。
+     *
      * @return array<int, array<string, mixed>>
      */
     public static function switcher_items( ?string $current_url = null ): array {
@@ -218,7 +256,7 @@ class YSTPAddonsTP {
                 'code'    => $code,
                 'name'    => $name,
                 'short'   => self::short_code( $code ),
-                'url'     => self::url_for_language( $code, $current_url ),
+                'url'     => self::link_url_for_language( $code, $current_url ),
                 'flag'    => self::flag_url( $code ),
                 'current' => ( $code === $current_lang ),
             ];

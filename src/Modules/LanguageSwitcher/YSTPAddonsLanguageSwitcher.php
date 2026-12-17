@@ -6,6 +6,10 @@
  *   dropdown（下拉）｜inline（並排）｜popup（彈出視窗）｜floating（固定浮動）
  * 並可於後台開啟「全站浮動切換器」自動注入頁尾。
  *
+ * 各樣式外層一律帶 data-no-translation（比照 TranslatePress 自身的切換器）：
+ * TranslatePress 不翻譯語言名稱、也不改寫其中的語言連結；連結本身另帶「已處理」標記
+ * （見 YSTPAddonsTP::link_url_for_language()），兩道防線確保可切回預設語言。
+ *
  * @package YangSheep\TPAddons\Modules\LanguageSwitcher
  * @since   0.2.0
  */
@@ -178,7 +182,7 @@ class YSTPAddonsLanguageSwitcher implements YSTPAddonsModuleInterface {
     /* ───────────── 各樣式 ───────────── */
 
     private function render_dropdown( array $items, array $current, string $show ): string {
-        return '<div class="ystp-ls ystp-ls--dropdown" data-ls-root>'
+        return '<div class="ystp-ls ystp-ls--dropdown" data-no-translation data-ls-root>'
             . '<button type="button" class="ystp-ls-toggle" data-ls-toggle aria-haspopup="listbox" aria-expanded="false">'
             . $this->item_inner( $current, $show )
             . '<span class="ystp-ls-caret" aria-hidden="true"></span>'
@@ -188,12 +192,12 @@ class YSTPAddonsLanguageSwitcher implements YSTPAddonsModuleInterface {
     }
 
     private function render_inline( array $items, string $show ): string {
-        return '<div class="ystp-ls ystp-ls--inline"><ul class="ystp-ls-list">'
+        return '<div class="ystp-ls ystp-ls--inline" data-no-translation><ul class="ystp-ls-list">'
             . $this->links( $items, $show ) . '</ul></div>';
     }
 
     private function render_popup( array $items, array $current, string $show ): string {
-        return '<div class="ystp-ls ystp-ls--popup" data-ls-root>'
+        return '<div class="ystp-ls ystp-ls--popup" data-no-translation data-ls-root>'
             . '<button type="button" class="ystp-ls-toggle" data-ls-popup-open>'
             . $this->item_inner( $current, $show )
             . '<span class="ystp-ls-caret" aria-hidden="true"></span></button>'
@@ -211,7 +215,7 @@ class YSTPAddonsLanguageSwitcher implements YSTPAddonsModuleInterface {
         if ( ! in_array( $position, $allowed_pos, true ) ) {
             $position = 'bottom-right';
         }
-        return '<div class="ystp-ls ystp-ls--floating ystp-ls--pos-' . esc_attr( $position ) . '" data-ls-root>'
+        return '<div class="ystp-ls ystp-ls--floating ystp-ls--pos-' . esc_attr( $position ) . '" data-no-translation data-ls-root>'
             . '<button type="button" class="ystp-ls-fab" data-ls-toggle aria-haspopup="listbox" aria-expanded="false">'
             . $this->item_inner( $current, $show )
             . '</button>'
@@ -248,7 +252,7 @@ class YSTPAddonsLanguageSwitcher implements YSTPAddonsModuleInterface {
                 . $this->item_inner( $it, $show ) . '</a></li>';
         }
 
-        return '<div class="ystp-ls ystp-ls--map" data-ls-root>'
+        return '<div class="ystp-ls ystp-ls--map" data-no-translation data-ls-root>'
             . '<button type="button" class="ystp-ls-toggle" data-ls-popup-open>'
             . '<span class="ystp-ls-globe" aria-hidden="true">' . self::globe_svg() . '</span>'
             . '<span class="ystp-ls-name">' . esc_html( $current['name'] ) . '</span>'
