@@ -2,6 +2,24 @@
 
 本檔案記錄所有重要變更，格式依循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.18.3] - 2026-12-19 — 修正：YS CART 購物車與結帳的 REST 回應在非預設語言不翻譯
+
+### 修正
+- **YS CART 購物車與結帳的 REST 回應在非預設語言沒有翻譯**：TranslatePress 處理頁面輸出時遇到 REST 內容只移除標記、不翻譯，只在 `rest_pre_echo_response` 依內建路由規則翻譯，規則不含 `ys-ecommerce-headless/v1`。結帳頁選運送方式、套用優惠券、使用購物金時重新取得的訂單摘要 HTML 與付款提示因此是原文。現於 `rest_pre_echo_response` 把以下回應交給 TranslatePress 翻譯：
+  - 路由：`ys-ecommerce-headless/v1` 命名空間下第一段為 `cart`、`checkout` 的路由（如 `checkout/review`、`checkout/ui`、`cart`、`cart/ui`）。同命名空間的 `admin`、`account` 等路由與其他命名空間不處理。
+  - 欄位（依鍵名，含 `data`、`meta` 與頂層）：HTML 片段 `html`、`*_html`、`addon_offers`；文字 `message`、`*_message`、`*_notice`、`*_sentence`；字句清單 `cart_notices`；字句對照表 `texts`。其他欄位（金額、ID、網址、nonce、代碼、商品名、選項、顧客資料等）不處理；`form_data`、`assets` 整段不處理。
+  - 語言：TranslatePress 依網址前綴（如 `/en/wp-json/...`）決定的語言；網址沒有前綴時，請求帶的 `trp-form-language`（TranslatePress 在非預設語言頁表單加上的語言參數）對應到已發佈的非預設語言才翻譯。
+  - 預設語言、TranslatePress 不可用時回應不變；翻譯出錯時該回應或該字串維持原文，不中斷請求。
+  - 同一回應的字串去重後合併，只呼叫一次 TranslatePress 翻譯；合併結果無法拆回時改為逐字串翻譯。
+  - 文字欄位的譯文會把 HTML 實體解回一般字元（如 `&amp;` → `&`）；HTML 片段原樣使用。
+
+### 變更
+- 上述回應中尚未翻譯的字句，會比照一般頁面由 TranslatePress 加入其字串資料表；開啟 TranslatePress 自動翻譯時，這些字句也會送自動翻譯。
+
+### 新增
+- 濾器 `ys_tp_rest_translation_enabled`（回傳 false 可停用此翻譯；參數：是否啟用、路由、請求）與 `ys_tp_rest_translation_route_groups`（調整要處理的路由第一段，預設 `cart`、`checkout`）。
+- 單元測試 `tests/unit/rest-translation.php`（不需 WordPress）：以 TranslatePress 替身驗證路由範圍、欄位白名單、語言判定、出錯時回原文、合併翻譯與拆回；並載入 TranslatePress 實際的 `translate_page()` 驗證翻譯結果、站內連結改為目前語言、表單帶語言參數，以及在 `rest_post_dispatch` 呼叫時 TranslatePress 不翻譯。執行：`php tests/unit/rest-translation.php --tp=<translatepress-multilingual 目錄>`。
+
 ## [0.18.2] - 2026-12-17 — 修正：語言切換器切到其他語言後切不回預設語言
 
 ### 修正

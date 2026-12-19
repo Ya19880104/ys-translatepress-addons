@@ -1,0 +1,876 @@
+<?php
+/**
+ * YS CART 商店 REST 回應翻譯 — 單元測試（不需 WordPress）
+ *
+ * 第一部分（一律執行）：以 TranslatePress 替身驗證 YSTPAddonsRestTranslation
+ * - 只處理 ys-ecommerce-headless/v1 下 cart、checkout 開頭的路由；其他命名空間、admin 路由不動
+ * - 只翻白名單欄位（html、*_html、addon_offers、message、*_message、*_notice、*_sentence、
+ *   cart_notices 清單、texts 對照表）；金額、ID、網址、nonce、代碼、商品名、顧客資料不動
+ * - 預設語言、TranslatePress 不可用、濾器關閉時回傳原陣列且不呼叫 TranslatePress
+ * - 網址前綴語言，或請求帶 trp-form-language（TranslatePress 表單語言參數）
+ * - 翻譯出錯（丟例外、回非字串、回空字串、標記拆不回）時回原字串，不擋請求
+ * - 一次請求只呼叫一次 translate_page()（字串去重後合併），拆不回才逐欄位
+ * - 物件（{}）維持物件；純文字欄位的譯文解回 HTML 實體
+ *
+ * 第二部分（找得到 TranslatePress 原始碼時執行）：載入真正的 TRP_Translation_Render::translate_page()、
+ * TRP_Url_Converter 與 simple_html_dom，字典查詢用替身，驗證：
+ * - 在 rest_pre_echo_response 內確實翻譯，合併內容能逐欄位拆回
+ * - 字典只查一次（一次請求一次查詢）
+ * - 同一份內容在 rest_post_dispatch 內呼叫 translate_page() 不會翻（掛錯濾器就無效）
+ *
+ * 執行：
+ *   php tests/unit/rest-translation.php [--tp=/path/to/translatepress-multilingual]
+ * 未指定 --tp 時依序找：環境變數 YS_TP_TRANSLATEPRESS_DIR → 與本外掛同層的 translatepress-multilingual。
+ * 找不到 TranslatePress 時第二部分標示 SKIP。
+ *
+ * 結束碼：0 全部通過；1 有失敗。
+ */
+
+// 只准命令列執行（避免被當成網頁直接存取）
+if ( 'cli' !== PHP_SAPI ) {
+    exit;
+}
+
+error_reporting( E_ALL );
+
+/* ───────────── 找 TranslatePress（第二部分用） ───────────── */
+
+$ystp_r_tp_dir = '';
+foreach ( array_slice( $argv ?? [], 1 ) as $ystp_r_arg ) {
+    if ( 0 === strpos( $ystp_r_arg, '--tp=' ) ) {
+        $ystp_r_tp_dir = substr( $ystp_r_arg, 5 );
+    }
+}
+if ( '' === $ystp_r_tp_dir && getenv( 'YS_TP_TRANSLATEPRESS_DIR' ) ) {
+    $ystp_r_tp_dir = (string) getenv( 'YS_TP_TRANSLATEPRESS_DIR' );
+}
+if ( '' === $ystp_r_tp_dir ) {
+    $ystp_r_tp_dir = dirname( __DIR__, 3 ) . '/translatepress-multilingual';
+}
+$ystp_r_tp_dir = rtrim( str_replace( '\\', '/', $ystp_r_tp_dir ), '/' );
+$ystp_r_has_tp = is_file( $ystp_r_tp_dir . '/includes/class-translation-render.php' );
+
+/* ───────────── 常數 ───────────── */
+
+define( 'ABSPATH', rtrim( str_replace( '\\', '/', sys_get_temp_dir() ), '/' ) . '/ystp-unit-no-such-root/' );
+define( 'WP_HOME', 'https://example.test' );
+define( 'MINUTE_IN_SECONDS', 60 );
+define( 'HOUR_IN_SECONDS', 3600 );
+define( 'DAY_IN_SECONDS', 86400 );
+$_SERVER['HTTPS'] = 'on';
+
+/* ───────────── 最小 WordPress 替身 ───────────── */
+
+$GLOBALS['ystp_r_filters']    = [];
+$GLOBALS['ystp_r_cache']      = [];
+$GLOBALS['ystp_r_transients'] = [];
+$GLOBALS['ystp_r_options']    = [];
+$GLOBALS['wp_current_filter'] = [];
+
+function add_filter( $tag, $cb, $priority = 10, $accepted_args = 1 ) {
+    $GLOBALS['ystp_r_filters'][ $tag ][ $priority ][] = [ $cb, (int) $accepted_args ];
+    return true;
+}
+function add_action( $tag, $cb, $priority = 10, $accepted_args = 1 ) {
+    return add_filter( $tag, $cb, $priority, $accepted_args );
+}
+function remove_filter( $tag, $cb, $priority = 10 ) {
+    if ( empty( $GLOBALS['ystp_r_filters'][ $tag ][ $priority ] ) ) {
+        return false;
+    }
+    foreach ( $GLOBALS['ystp_r_filters'][ $tag ][ $priority ] as $i => [ $registered ] ) {
+        if ( $registered === $cb ) {
+            unset( $GLOBALS['ystp_r_filters'][ $tag ][ $priority ][ $i ] );
+            return true;
+        }
+    }
+    return false;
+}
+/** 與 WordPress 相同：執行期間把濾器名稱放上 $wp_current_filter，current_filter() 才讀得到 */
+function apply_filters( $tag, $value, ...$rest ) {
+    $GLOBALS['wp_current_filter'][] = $tag;
+    try {
+        if ( empty( $GLOBALS['ystp_r_filters'][ $tag ] ) ) {
+            return $value;
+        }
+        $by_priority = $GLOBALS['ystp_r_filters'][ $tag ];
+        ksort( $by_priority );
+        foreach ( $by_priority as $callbacks ) {
+            foreach ( $callbacks as [ $cb, $accepted ] ) {
+                $args  = array_slice( array_merge( [ $value ], $rest ), 0, max( 1, $accepted ) );
+                $value = call_user_func_array( $cb, $args );
+            }
+        }
+        return $value;
+    } finally {
+        array_pop( $GLOBALS['wp_current_filter'] );
+    }
+}
+function do_action( $tag, ...$args ) {
+    apply_filters( $tag, $args[0] ?? null, ...array_slice( $args, 1 ) );
+}
+function current_filter() {
+    $stack = $GLOBALS['wp_current_filter'];
+    return empty( $stack ) ? false : end( $stack );
+}
+function add_shortcode( $tag, $cb ) {}
+function __return_false() { return false; }
+function __return_true() { return true; }
+function is_admin() { return false; }
+function is_multisite() { return false; }
+function is_feed() { return false; }
+function get_current_blog_id() { return 1; }
+function did_action( $tag ) { return 1; }
+function wp_allowed_protocols() {
+    return [ 'http', 'https', 'ftp', 'ftps', 'mailto', 'news', 'irc', 'irc6', 'ircs', 'gopher', 'nntp', 'feed', 'telnet', 'mms', 'rtsp', 'sms', 'svn', 'tel', 'fax', 'xmpp', 'webcal', 'urn' ];
+}
+function current_user_can( $cap ) { return false; }
+function get_locale() { return 'zh_TW'; }
+function get_option( $name, $default = false ) {
+    return $GLOBALS['ystp_r_options'][ $name ] ?? $default;
+}
+function home_url( $path = '' ) { return WP_HOME . ( '' === $path ? '' : '/' . ltrim( (string) $path, '/' ) ); }
+function admin_url( $path = '' ) { return WP_HOME . '/wp-admin/' . ltrim( (string) $path, '/' ); }
+function wp_login_url() { return WP_HOME . '/wp-login.php'; }
+function plugins_url( $path = '' ) { return WP_HOME . '/wp-content/plugins/' . ltrim( (string) $path, '/' ); }
+/** TranslatePress 在非預設語言把 home_url 加上語言前綴，REST 根網址因此帶 /en/ */
+function get_rest_url() {
+    global $TRP_LANGUAGE;
+    $settings = $GLOBALS['ystp_r_options']['trp_settings'] ?? [];
+    $slug     = $settings['url-slugs'][ $TRP_LANGUAGE ] ?? '';
+    $default  = $settings['default-language'] ?? '';
+    return WP_HOME . ( ( '' !== $slug && $TRP_LANGUAGE !== $default ) ? '/' . $slug : '' ) . '/wp-json/';
+}
+function get_permalink() { return WP_HOME . '/'; }
+function trailingslashit( $s ) { return rtrim( (string) $s, '/\\' ) . '/'; }
+function untrailingslashit( $s ) { return rtrim( (string) $s, '/\\' ); }
+function wp_unslash( $v ) { return is_string( $v ) ? stripslashes( $v ) : $v; }
+function wp_parse_url( $url, $component = -1 ) { return parse_url( (string) $url, $component ); }
+function sanitize_key( $k ) { return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $k ) ); }
+function sanitize_text_field( $s ) { return trim( strip_tags( (string) $s ) ); }
+function esc_url_raw( $url, $protocols = null ) {
+    return preg_replace( '|[^a-z0-9-~+_.?#=!&;,/:%@$\|*\'()\[\]\\x80-\\xff]|i', '', str_replace( ' ', '%20', trim( (string) $url ) ) );
+}
+function esc_url( $url ) {
+    return str_replace( [ '&', "'" ], [ '&#038;', '&#039;' ], esc_url_raw( $url ) );
+}
+function wp_strip_all_tags( $text, $remove_breaks = false ) {
+    $text = preg_replace( '@<(script|style)[^>]*?>.*?</\\1>@si', '', (string) $text );
+    $text = strip_tags( $text );
+    if ( $remove_breaks ) {
+        $text = preg_replace( '/[\r\n\t ]+/', ' ', $text );
+    }
+    return trim( $text );
+}
+function wp_doing_ajax() { return false; }
+function is_customize_preview() { return false; }
+function esc_attr( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+function esc_html( $s ) { return htmlspecialchars( (string) $s, ENT_QUOTES, 'UTF-8' ); }
+/** 與 wp_kses_normalize_entities 相同的重點：單獨的 & 轉成 &amp;，已是實體者不動 */
+function wp_kses_post( $s ) {
+    return preg_replace( '/&(?![a-zA-Z][a-zA-Z0-9]*;|#[0-9]+;|#x[0-9a-fA-F]+;)/', '&amp;', (string) $s );
+}
+function __( $s, $d = 'default' ) { return $s; }
+function esc_attr__( $s, $d = 'default' ) { return esc_attr( $s ); }
+function esc_html__( $s, $d = 'default' ) { return esc_html( $s ); }
+function wp_cache_get( $key, $group = '', $force = false, &$found = null ) {
+    $k = $group . '|' . $key;
+    if ( array_key_exists( $k, $GLOBALS['ystp_r_cache'] ) ) {
+        $found = true;
+        return $GLOBALS['ystp_r_cache'][ $k ];
+    }
+    $found = false;
+    return false;
+}
+function wp_cache_set( $key, $data, $group = '', $expire = 0 ) {
+    $GLOBALS['ystp_r_cache'][ $group . '|' . $key ] = $data;
+    return true;
+}
+function get_transient( $k ) { return $GLOBALS['ystp_r_transients'][ $k ] ?? false; }
+function set_transient( $k, $v, $e = 0 ) { $GLOBALS['ystp_r_transients'][ $k ] = $v; return true; }
+function delete_transient( $k ) { unset( $GLOBALS['ystp_r_transients'][ $k ] ); return true; }
+
+/** WP_REST_Request 替身：只提供本外掛會用到的方法 */
+class WP_REST_Request {
+    private string $method;
+    private string $route;
+    private array $params;
+    public function __construct( string $method = 'GET', string $route = '', array $params = [] ) {
+        $this->method = $method;
+        $this->route  = $route;
+        $this->params = $params;
+    }
+    public function get_method() { return $this->method; }
+    public function get_route() { return $this->route; }
+    public function get_param( $key ) { return $this->params[ $key ] ?? null; }
+}
+
+/* ───────────── TranslatePress 外殼替身 ───────────── */
+
+class TRP_Translate_Press {
+    public static $instance = null;
+    public array $components = [];
+    public int $component_calls = 0;
+    public static function get_trp_instance() { return self::$instance; }
+    public function get_component( $name ) {
+        $this->component_calls++;
+        return $this->components[ $name ] ?? null;
+    }
+}
+class TRP_Translation_Manager {
+    public static function strip_gettext_tags( $s ) { return $s; }
+}
+
+/**
+ * translate_page() 替身
+ *
+ * 與 TranslatePress 相同：目前濾器不是 rest_pre_echo_response 時，REST 內容原樣回傳（class-translation-render.php 第 569 行）；
+ * 預設語言不翻。其餘依字典把中文換成英文（最長字串優先）。可切換故障模式。
+ */
+class YSTP_R_FakeRender {
+    public int $calls = 0;
+    /** @var string[] */
+    public array $inputs = [];
+    /** ok | throw | throw_first | nonstring | drop_markers_first | empty | attrs */
+    public string $mode = 'ok';
+    /** @var array<string, array<string,string>> */
+    public array $dict = [];
+    /** @var array<int, string> 每次呼叫當下的 $TRP_LANGUAGE */
+    public array $languages_seen = [];
+
+    public function translate_page( $output ) {
+        global $TRP_LANGUAGE;
+        $this->calls++;
+        $this->inputs[]         = $output;
+        $this->languages_seen[] = (string) $TRP_LANGUAGE;
+        if ( 'rest_pre_echo_response' !== current_filter() ) {
+            return $output;
+        }
+        $settings = $GLOBALS['ystp_r_options']['trp_settings'] ?? [];
+        if ( $TRP_LANGUAGE === ( $settings['default-language'] ?? '' ) ) {
+            return $output;
+        }
+        switch ( $this->mode ) {
+            case 'throw':
+                throw new RuntimeException( 'translate failed' );
+            case 'throw_first':
+                if ( 1 === $this->calls ) {
+                    throw new RuntimeException( 'translate failed' );
+                }
+                break;
+            case 'nonstring':
+                return null;
+            case 'empty':
+                return '';
+            case 'drop_markers_first':
+                if ( 1 === $this->calls ) {
+                    return strip_tags( strtr( $output, $this->dict[ $TRP_LANGUAGE ] ?? [] ), '<div><span><p><a><h3>' );
+                }
+                break;
+            case 'attrs':
+                // 模擬 TranslatePress 在外層加屬性、改用單引號
+                $output = preg_replace( '/<ystp-rest-seg data-ystp-seg="(\d+)">/', "<ystp-rest-seg data-no-translation=\"\" data-trp-gettext data-ystp-seg='$1'>", $output );
+                break;
+        }
+        return strtr( $output, $this->dict[ $TRP_LANGUAGE ] ?? [] );
+    }
+}
+
+/* ───────────── 載入本外掛 ───────────── */
+
+$GLOBALS['ystp_r_plugin_src'] = str_replace( '\\', '/', dirname( __DIR__, 2 ) . '/src/' );
+spl_autoload_register( static function ( $class ) {
+    $prefix = 'YangSheep\\TPAddons\\';
+    if ( 0 !== strncmp( $prefix, $class, strlen( $prefix ) ) ) {
+        return;
+    }
+    $file = $GLOBALS['ystp_r_plugin_src'] . str_replace( '\\', '/', substr( $class, strlen( $prefix ) ) ) . '.php';
+    if ( is_file( $file ) ) {
+        require_once $file;
+    }
+} );
+
+use YangSheep\TPAddons\Support\YSTPAddonsTP;
+
+const YSTP_R_CLASS = 'YangSheep\\TPAddons\\Support\\YSTPAddonsRestTranslation';
+
+/* 本外掛程式碼發出的 PHP 警告／注意一律算失敗 */
+$GLOBALS['ystp_r_notices'] = [];
+set_error_handler( static function ( $errno, $errstr, $errfile, $errline ) {
+    $file = str_replace( '\\', '/', (string) $errfile );
+    if ( 0 === strpos( $file, $GLOBALS['ystp_r_plugin_src'] ) || false !== strpos( $file, '/tests/unit/rest-translation.php' ) ) {
+        $GLOBALS['ystp_r_notices'][] = "{$errstr} @ {$file}:{$errline}";
+    }
+    return true;
+} );
+
+/* ───────────── 測試工具 ───────────── */
+
+$GLOBALS['ystp_r_pass'] = 0;
+$GLOBALS['ystp_r_fail'] = 0;
+
+function t( string $name, bool $ok, string $detail = '' ): void {
+    echo ( $ok ? 'PASS' : 'FAIL ***' ) . "  {$name}\n";
+    if ( ! $ok && '' !== $detail ) {
+        echo '        ' . str_replace( "\n", "\n        ", $detail ) . "\n";
+    }
+    $ok ? $GLOBALS['ystp_r_pass']++ : $GLOBALS['ystp_r_fail']++;
+}
+
+function ystp_r_json( $v ): string {
+    return (string) json_encode( $v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT );
+}
+
+/** 兩份回應逐字相同（含 {} 與 [] 的差別） */
+function ystp_r_same( $a, $b ): bool {
+    return ystp_r_json( $a ) === ystp_r_json( $b );
+}
+
+function ystp_r_diff( $got, $want ): string {
+    $g = explode( "\n", ystp_r_json( $got ) );
+    $w = explode( "\n", ystp_r_json( $want ) );
+    $out = [];
+    $n   = max( count( $g ), count( $w ) );
+    for ( $i = 0; $i < $n; $i++ ) {
+        if ( ( $g[ $i ] ?? '' ) !== ( $w[ $i ] ?? '' ) ) {
+            $out[] = '行 ' . ( $i + 1 ) . "\n  實際：" . trim( $g[ $i ] ?? '' ) . "\n  應為：" . trim( $w[ $i ] ?? '' );
+            if ( count( $out ) >= 6 ) {
+                break;
+            }
+        }
+    }
+    return implode( "\n", $out );
+}
+
+function ystp_r_settings( array $over = [] ): array {
+    return array_merge( [
+        'default-language'                     => 'zh_TW',
+        'publish-languages'                    => [ 'zh_TW', 'en_US' ],
+        'translation-languages'                => [ 'zh_TW', 'en_US', 'ja' ],
+        'url-slugs'                            => [ 'zh_TW' => 'zh', 'en_US' => 'en', 'ja' => 'ja' ],
+        'add-subdirectory-to-default-language' => 'no',
+        'force-language-to-custom-links'       => 'yes',
+        'native_or_english_name'               => 'native_name',
+    ], $over );
+}
+
+const YSTP_R_DICT_EN = [
+    '訂單摘要'                       => 'Order summary',
+    '商品小計'                       => 'Item subtotal',
+    '運費'                           => 'Shipping',
+    '免運費'                         => 'Free shipping',
+    '現貨與預購件數以下單當下為準'   => 'In-stock and pre-order quantities are confirmed when you place the order',
+    '分期預估'                       => 'Installment estimate',
+    '此付款方式目前無法使用'         => 'This payment method is not available right now',
+    '會先刷 NT$1 驗證卡片，隨即退款' => 'We charge NT$1 to verify the card and refund it right away',
+    '本單沒有可折抵的商品金額。'     => 'Nothing on this order can be paid with store credit.',
+    '已達免運門檻'                   => 'You have unlocked free shipping',
+    '已移除優惠券'                   => 'The coupon was removed',
+    '購物車已更新'                   => 'Your cart was updated',
+    '請重新整理'                     => 'Please refresh the page',
+    '條款與細則'                     => 'Terms &amp; Conditions',
+    '試用 7 天'                      => '7-day trial',
+    '付款方式'                       => 'Payment method',
+    '小計'                           => 'Subtotal',
+    '庫存不足'                       => 'Out of stock',
+];
+
+/** 模擬一次新的 REST 請求（TranslatePress 已依網址決定 $TRP_LANGUAGE） */
+function ystp_r_request( array $settings, string $lang, string $uri ): YSTP_R_FakeRender {
+    global $TRP_LANGUAGE;
+    $GLOBALS['ystp_r_options']['trp_settings'] = $settings;
+    $GLOBALS['ystp_r_cache']                   = [];
+    $GLOBALS['ystp_r_filters']                 = [];
+    $GLOBALS['ystp_r_transients']              = [];
+    $GLOBALS['wp_current_filter']              = [];
+    $TRP_LANGUAGE                              = $lang;
+    $_SERVER['REQUEST_URI']                    = $uri;
+
+    $render       = new YSTP_R_FakeRender();
+    $render->dict = [ 'en_US' => YSTP_R_DICT_EN, 'ja' => [ '運費' => '送料' ] ];
+
+    $trp                                   = new TRP_Translate_Press();
+    $trp->components['translation_render'] = $render;
+    TRP_Translate_Press::$instance         = $trp;
+    ystp_r_reset_tp_cache();
+
+    $class = YSTP_R_CLASS;
+    if ( class_exists( $class ) ) {
+        ( new $class() )->boot();
+    }
+    return $render;
+}
+
+function ystp_r_reset_tp_cache(): void {
+    $r = new ReflectionClass( YSTPAddonsTP::class );
+    $r->getProperty( 'trp' )->setValue( null, null );
+    $r->getProperty( 'components' )->setValue( null, [] );
+}
+
+/** 依 WP_REST_Server::serve_request 的順序：rest_post_dispatch 之後、輸出前跑 rest_pre_echo_response */
+function ystp_r_echo( array $payload, string $route, string $method = 'POST', array $params = [] ) {
+    $request = new WP_REST_Request( $method, $route, $params );
+    $server  = new stdClass();
+    return apply_filters( 'rest_pre_echo_response', $payload, $server, $request );
+}
+
+/* ───────────── 回應形狀（依 YS CART 3.0.6 盤點） ───────────── */
+
+function ystp_r_review_payload(): array {
+    return [
+        'success' => true,
+        'code'    => 'checkout_review',
+        'message' => '',
+        'data'    => [
+            'subtotal'                  => 1200,
+            'shipping'                  => 60,
+            'total'                     => 1260,
+            'credit_cap'                => 100,
+            'html'                      => '<div class="ys-ec-order-review"><h3>訂單摘要</h3><div class="row"><span>商品小計</span><span class="amount">NT$ 1,200</span></div><div class="row"><span>運費</span><span>免運費</span></div><p class="ys-ec-preorder-note">現貨與預購件數以下單當下為準</p><p>分期預估</p><a href="https://example.test/cart/">購物車</a></div>',
+            'partition_context'         => [ 'partition_key' => 'ambient', 'title' => '常溫' ],
+            'payment_methods'           => [ [ 'id' => 'ys_ecpay', 'title' => '信用卡', 'description' => '付款方式' ] ],
+            'payment_unavailable'       => [ 'reason' => 'no_payment_method', 'message' => '此付款方式目前無法使用' ],
+            'card_binding_verification' => [ 'amount' => 1, 'message' => '會先刷 NT$1 驗證卡片，隨即退款' ],
+            'credit_display'            => [ 'balance_text' => 'NT$ 500', 'reason' => 'no_eligible_amount', 'minimum' => 0, 'message' => '本單沒有可折抵的商品金額。' ],
+            'discount_notices'          => [ [ 'type' => 'free_shipping', 'message' => '已達免運門檻' ], [ 'type' => 'free_shipping_layer', 'message' => '已達免運門檻' ] ],
+            'coupon_adjustment'         => [ 'status' => 'removed', 'code' => 'SAVE10', 'reason_code' => 'not_eligible', 'message' => '已移除優惠券' ],
+            'cart_notices'              => [ '購物車已更新', '請重新整理' ],
+            'notices'                   => [ 'stock_changed', 'coupon_removed' ],
+            'coupon_read_notice'        => '條款與細則',
+            'gift_line_issues'          => new stdClass(),
+            'shipping_method_prices'    => [ 'home' => 60, 'cvs' => 0 ],
+            'checkout_url'              => 'https://example.test/checkout/',
+            'nonce'                     => 'a1b2c3d4e5',
+            'cart_generation'           => 7,
+            'maintenance'               => [ 'active' => false, 'message' => '' ],
+        ],
+        'meta'    => [ 'timestamp' => 1766100000 ],
+    ];
+}
+
+function ystp_r_review_expected(): array {
+    $e                                              = ystp_r_review_payload();
+    $e['data']['html']                              = strtr( $e['data']['html'], YSTP_R_DICT_EN );
+    $e['data']['payment_unavailable']['message']    = 'This payment method is not available right now';
+    $e['data']['card_binding_verification']['message'] = 'We charge NT$1 to verify the card and refund it right away';
+    $e['data']['credit_display']['message']         = 'Nothing on this order can be paid with store credit.';
+    $e['data']['discount_notices'][0]['message']    = 'You have unlocked free shipping';
+    $e['data']['discount_notices'][1]['message']    = 'You have unlocked free shipping'; // 同一句出現兩次，只送一次
+    $e['data']['coupon_adjustment']['message']      = 'The coupon was removed';
+    $e['data']['cart_notices']                      = [ 'Your cart was updated', 'Please refresh the page' ];
+    $e['data']['coupon_read_notice']                = 'Terms & Conditions'; // 純文字欄位：實體解回
+    return $e;
+}
+
+function ystp_r_cart_payload(): array {
+    return [
+        'success' => true,
+        'code'    => 'cart_snapshot',
+        'message' => '',
+        'data'    => [
+            'items'            => [
+                [
+                    'key'            => 'a1b2',
+                    'product_id'     => 101,
+                    'name'           => '經典禮盒',
+                    'price'          => 180,
+                    'image'          => 'https://example.test/wp-content/uploads/gift-box.jpg',
+                    'trial_sentence' => '試用 7 天',
+                    'option_lines'   => [ '刻字：生日快樂' ],
+                    'combo_note'     => '組合：運費',
+                ],
+            ],
+            'gift_line_issues' => new stdClass(),
+        ],
+        'meta'    => [
+            'cart_count'           => 1,
+            'promotion_hint'       => [ 'met' => false, 'remaining' => 300, 'message' => '已達免運門檻' ],
+            'timestamp'            => 1766100000,
+            'cart_scope'           => 'default',
+            'partition_navigation' => [ 'surface' => 'mini_cart', 'html' => '<nav><a href="https://example.test/cart/">小計</a></nav>' ],
+            'mini_cart_footer'     => [ 'surface' => 'mini_cart', 'html' => '<div class="foot">運費</div>' ],
+            'mini_cart_preorder'   => [ 'surface' => 'mini_cart', 'lines' => (object) [ '0' => [ 'preorder' => 1 ] ] ],
+            'cart_page'            => [ 'surface' => 'cart', 'items_html' => '<tr><td>小計</td></tr>', 'thresholds_html' => '<p>已達免運門檻</p>' ],
+            'addon_offers'         => '<section><h3>付款方式</h3></section>',
+            'addon_offer_styles'   => '.ys-ec-addon::after{content:"運費"}',
+        ],
+    ];
+}
+
+function ystp_r_cart_expected(): array {
+    $e                                            = ystp_r_cart_payload();
+    $e['data']['items'][0]['trial_sentence']      = '7-day trial';
+    $e['meta']['promotion_hint']['message']       = 'You have unlocked free shipping';
+    $e['meta']['partition_navigation']['html']    = '<nav><a href="https://example.test/cart/">Subtotal</a></nav>';
+    $e['meta']['mini_cart_footer']['html']        = '<div class="foot">Shipping</div>';
+    $e['meta']['cart_page']['items_html']         = '<tr><td>Subtotal</td></tr>';
+    $e['meta']['cart_page']['thresholds_html']    = '<p>You have unlocked free shipping</p>';
+    $e['meta']['addon_offers']                    = '<section><h3>Payment method</h3></section>';
+    return $e;
+}
+
+function ystp_r_checkout_ui_payload(): array {
+    return [
+        'success' => true,
+        'code'    => 'checkout_ui',
+        'message' => '',
+        'data'    => [
+            'contract_version' => '2026-05-06.checkout-ui.v1',
+            'html'             => '<form class="ys-ec-checkout" action="https://example.test/checkout/"><h2>付款方式</h2><input type="hidden" name="_wpnonce" value="9f8e7d"></form>',
+            'assets'           => [ 'css' => [ 'https://example.test/wp-content/plugins/ys-cart/assets/css/ys-ec-checkout.css' ], 'html' => '運費' ],
+            'config'           => [
+                'ysEcMoney'    => [ 'currency' => 'TWD', 'symbol' => 'NT$' ],
+                'ysEcCheckout' => [
+                    'texts'          => [ 'checkout.payment' => '付款方式', 'summary.subtotal' => '小計', 'summary.empty' => '' ],
+                    'nonce'          => '1a2b3c',
+                    'defaultAddress' => [ 'name' => '王小明', 'address' => '中正路 1 號' ],
+                    'lastOrderer'    => [ 'name' => '運費', 'email' => 'buyer@example.test' ],
+                ],
+            ],
+            'maintenance'      => [ 'active' => false ],
+        ],
+        'meta'    => [ 'timestamp' => 1766100000 ],
+    ];
+}
+
+function ystp_r_checkout_ui_expected(): array {
+    $e                                                      = ystp_r_checkout_ui_payload();
+    $e['data']['html']                                      = strtr( $e['data']['html'], YSTP_R_DICT_EN );
+    $e['data']['config']['ysEcCheckout']['texts']['checkout.payment'] = 'Payment method';
+    $e['data']['config']['ysEcCheckout']['texts']['summary.subtotal'] = 'Subtotal';
+    return $e;
+}
+
+/* ═════════════ 第一部分：替身 TranslatePress ═════════════ */
+
+echo "== 第一部分：替身 TranslatePress ==\n";
+t( '類別 YSTPAddonsRestTranslation 存在', class_exists( YSTP_R_CLASS ) );
+
+$base = ystp_r_settings();
+
+echo "\n== A. 英文頁（網址前綴 /en/）checkout/review ==\n";
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$out  = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review' );
+t( '白名單欄位翻成英文、其他欄位逐字不變', ystp_r_same( $out, ystp_r_review_expected() ), ystp_r_diff( $out, ystp_r_review_expected() ) );
+t( 'gift_line_issues 仍是物件（JSON {}）', is_array( $out ) && ( $out['data']['gift_line_issues'] ?? null ) instanceof stdClass );
+t( '一次請求只呼叫一次 translate_page()', 1 === $fake->calls, "calls={$fake->calls}" );
+$seg_count = isset( $fake->inputs[0] ) ? substr_count( $fake->inputs[0], '<ystp-rest-seg ' ) : -1;
+t( '送去翻譯的字串已去重（10 處、9 句）', 9 === $seg_count, "segments={$seg_count}" );
+t( '送去翻譯的內容不含金額欄位、nonce、網址、代碼', isset( $fake->inputs[0] )
+    && false === strpos( $fake->inputs[0], 'a1b2c3d4e5' )
+    && false === strpos( $fake->inputs[0], 'SAVE10' )
+    && false === strpos( $fake->inputs[0], 'https://example.test/checkout/' )
+    && false === strpos( $fake->inputs[0], 'NT$ 500' )
+    && false === strpos( $fake->inputs[0], 'stock_changed' ) );
+
+echo "\n== B. 英文頁 cart（快照＋迷你購物車片段） ==\n";
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart?surface=mini_cart' );
+$out  = ystp_r_echo( ystp_r_cart_payload(), '/ys-ecommerce-headless/v1/cart', 'GET' );
+t( 'meta 片段、加購區、提示句、試用句翻譯；商品名、選項、組合註記、CSS、圖片網址不動', ystp_r_same( $out, ystp_r_cart_expected() ), ystp_r_diff( $out, ystp_r_cart_expected() ) );
+t( 'meta.mini_cart_preorder.lines 仍是物件', is_array( $out ) && ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) instanceof stdClass );
+t( 'cart 也只呼叫一次 translate_page()', 1 === $fake->calls, "calls={$fake->calls}" );
+
+echo "\n== C. 英文頁 checkout/ui 與 cart/ui ==\n";
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/ui' );
+$out  = ystp_r_echo( ystp_r_checkout_ui_payload(), '/ys-ecommerce-headless/v1/checkout/ui', 'GET' );
+t( 'html 與 texts 對照表翻譯；assets、nonce、幣別、顧客資料不動', ystp_r_same( $out, ystp_r_checkout_ui_expected() ), ystp_r_diff( $out, ystp_r_checkout_ui_expected() ) );
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart/ui' );
+$cart_ui = [ 'success' => true, 'code' => 'cart_ui', 'message' => '', 'data' => [ 'contract_version' => 'x', 'html' => '<div>小計</div>', 'assets' => [ 'js' => [ 'https://example.test/a.js' ] ] ] ];
+$out     = ystp_r_echo( $cart_ui, '/ys-ecommerce-headless/v1/cart/ui', 'GET' );
+t( 'cart/ui 的 html 翻譯', is_array( $out ) && '<div>Subtotal</div>' === ( $out['data']['html'] ?? '' ) && $out['data']['assets'] === $cart_ui['data']['assets'] );
+
+echo "\n== D. 錯誤回應與結帳送出 ==\n";
+$fake  = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$error = [ 'success' => false, 'code' => 'review_failed', 'message' => '請重新整理', 'data' => [ 'outcome' => 'shipping_quote_unavailable', 'retryable' => false ], 'meta' => [ 'timestamp' => 1 ] ];
+$out   = ystp_r_echo( $error, '/ys-ecommerce-headless/v1/checkout/review' );
+$want  = $error;
+$want['message'] = 'Please refresh the page';
+t( '頂層 message 翻譯，code／outcome 不動', ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+
+$fake    = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/process' );
+$process = [ 'success' => false, 'code' => 'checkout_failed', 'message' => '庫存不足', 'data' => [ 'form_data' => [ 'message' => '運費', 'TradeDesc' => '付款方式', 'CheckMacValue' => 'ABC' ], 'action_url' => 'https://pay.example.test/' ], 'meta' => [] ];
+$out     = ystp_r_echo( $process, '/ys-ecommerce-headless/v1/checkout/process' );
+$want    = $process;
+$want['message'] = 'Out of stock';
+t( '金流表單欄位（form_data）整段不碰', ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+
+echo "\n== E. 範圍外：完全不動、不呼叫 TranslatePress ==\n";
+$review = ystp_r_review_payload();
+foreach ( [
+    '其他命名空間 wp/v2'                    => '/wp/v2/posts/1',
+    '其他外掛命名空間同名路由'              => '/ys-other/v1/cart',
+    '同命名空間 admin 路由'                 => '/ys-ecommerce-headless/v1/admin/orders',
+    '同命名空間 account 路由'               => '/ys-ecommerce-headless/v1/account/orders',
+    '路由第一段只是開頭相同（cartography）' => '/ys-ecommerce-headless/v1/cartography',
+    '命名空間只是開頭相同'                  => '/ys-ecommerce-headless/v10/cart',
+] as $label => $route ) {
+    $fake = ystp_r_request( $base, 'en_US', '/en/wp-json' . $route );
+    $out  = ystp_r_echo( $review, $route );
+    t( "{$label}：回傳原陣列、未呼叫 TranslatePress", $out === $review && 0 === $fake->calls, "calls={$fake->calls}" );
+}
+
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$out  = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+t( '預設語言（zh_TW）：回傳原陣列、未呼叫 TranslatePress', $out === $review && 0 === $fake->calls, "calls={$fake->calls}" );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+TRP_Translate_Press::$instance = null;
+ystp_r_reset_tp_cache();
+$out = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+t( 'TranslatePress 主實例不可用：回傳原陣列', $out === $review && 0 === $fake->calls );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+TRP_Translate_Press::$instance->components['translation_render'] = new stdClass();
+ystp_r_reset_tp_cache();
+$out = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+t( 'TranslatePress 翻譯元件沒有 translate_page()：回傳原陣列', $out === $review );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+add_filter( 'ys_tp_rest_translation_enabled', '__return_false' );
+$out = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+t( '濾器 ys_tp_rest_translation_enabled 關閉：回傳原陣列', $out === $review && 0 === $fake->calls );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$out  = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'HEAD' );
+t( 'HEAD 請求（沒有回應內容）：不翻', $out === $review && 0 === $fake->calls );
+
+$fake  = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$plain = [ 'success' => true, 'code' => 'cart_snapshot', 'message' => '', 'data' => [ 'items' => [], 'html' => '   ', 'message' => '1,200', 'notice_html' => 'https://example.test/x' ], 'meta' => [ 'timestamp' => 1 ] ];
+$out   = ystp_r_echo( $plain, '/ys-ecommerce-headless/v1/cart', 'GET' );
+t( '只有空白、純數字、網址的白名單欄位：不送翻譯', $out === $plain && 0 === $fake->calls, "calls={$fake->calls}" );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( [ 'not' => 'used' ], '/ys-ecommerce-headless/v1/cart', 'GET' );
+t( '沒有白名單欄位：不呼叫 TranslatePress', 0 === $fake->calls );
+
+echo "\n== F. 請求帶語言（trp-form-language） ==\n";
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$out  = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+t( '網址沒有前綴、表單帶 en：翻成英文', ystp_r_same( $out, ystp_r_review_expected() ), ystp_r_diff( $out, ystp_r_review_expected() ) );
+t( '翻譯當下 $TRP_LANGUAGE 為 en_US', [ 'en_US' ] === array_values( array_unique( $fake->languages_seen ) ), implode( ',', $fake->languages_seen ) );
+t( '翻譯後 $TRP_LANGUAGE 還原為 zh_TW', 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] );
+
+foreach ( [
+    '預設語言 slug（zh）'                 => 'zh',
+    '未發佈語言 slug（ja）'               => 'ja',
+    '不存在的 slug'                       => 'xx',
+    '空字串'                              => '',
+    '陣列（非字串）'                      => [ 'en' ],
+    '大小寫不同（EN，比照 TranslatePress 精確比對）' => 'EN',
+] as $label => $slug ) {
+    $fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $out  = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => $slug ] );
+    t( "表單語言為{$label}：不翻、不呼叫 TranslatePress", $out === $review && 0 === $fake->calls && 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] );
+}
+
+$fake = ystp_r_request( ystp_r_settings( [ 'publish-languages' => [ 'zh_TW', 'en_US', 'ja' ] ] ), 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( [ 'success' => false, 'code' => 'x', 'message' => '運費', 'data' => null ], '/ys-ecommerce-headless/v1/cart', 'POST', [ 'trp-form-language' => 'ja' ] );
+t( '網址前綴（en）優先於表單語言（ja）', is_array( $out ) && 'Shipping' === $out['message'] && [ 'en_US' ] === array_values( array_unique( $fake->languages_seen ) ) );
+
+$fake = ystp_r_request( ystp_r_settings( [ 'publish-languages' => [ 'zh_TW', 'en_US', 'ja' ] ] ), 'ja', '/ja/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( [ 'success' => false, 'code' => 'x', 'message' => '運費', 'data' => null ], '/ys-ecommerce-headless/v1/cart' );
+t( '日文頁翻成日文', is_array( $out ) && '送料' === $out['message'] );
+
+echo "\n== G. 翻譯出錯：回原字串，不擋請求 ==\n";
+foreach ( [
+    'throw'     => 'translate_page() 丟例外',
+    'nonstring' => 'translate_page() 回 null',
+    'empty'     => 'translate_page() 回空字串',
+] as $mode => $label ) {
+    $fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $fake->mode = $mode;
+    $out        = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+    t( "{$label}：回應逐字等於原回應", ystp_r_same( $out, $review ), ystp_r_diff( $out, $review ) );
+}
+
+$fake       = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$fake->mode = 'throw';
+$out        = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+t( '暫設語言後丟例外：$TRP_LANGUAGE 仍還原為 zh_TW', 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] && ystp_r_same( $out, $review ) );
+
+$fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$fake->mode = 'drop_markers_first';
+$out        = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review' );
+t( '合併翻譯的標記拆不回：改逐欄位翻，結果仍正確', ystp_r_same( $out, ystp_r_review_expected() ), ystp_r_diff( $out, ystp_r_review_expected() ) );
+t( '逐欄位時每句各呼叫一次（1＋9）', 10 === $fake->calls, "calls={$fake->calls}" );
+
+$fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$fake->mode = 'throw_first';
+$out        = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review' );
+t( '合併翻譯丟例外：改逐欄位翻，結果仍正確', ystp_r_same( $out, ystp_r_review_expected() ), ystp_r_diff( $out, ystp_r_review_expected() ) );
+
+$fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$fake->mode = 'attrs';
+$out        = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review' );
+t( 'TranslatePress 在外層加屬性、改單引號：仍拆得回', ystp_r_same( $out, ystp_r_review_expected() ) && 1 === $fake->calls, ystp_r_diff( $out, ystp_r_review_expected() ) );
+
+echo "\n== H. 掛載點 ==\n";
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+$out  = apply_filters( 'rest_post_dispatch', ystp_r_review_payload(), new stdClass(), new WP_REST_Request( 'POST', '/ys-ecommerce-headless/v1/checkout/review' ) );
+t( 'rest_post_dispatch 階段不處理（交給 rest_pre_echo_response）', 0 === $fake->calls );
+$hooked = [];
+foreach ( $GLOBALS['ystp_r_filters']['rest_pre_echo_response'] ?? [] as $prio => $cbs ) {
+    foreach ( $cbs as [ $cb, $accepted ] ) {
+        if ( is_array( $cb ) && is_a( $cb[0], YSTP_R_CLASS ) ) {
+            $hooked[] = "{$prio}/{$accepted}";
+        }
+    }
+}
+t( '掛在 rest_pre_echo_response（優先序 20、3 個參數）', [ '20/3' ] === $hooked, implode( ',', $hooked ) );
+
+/* ═════════════ 第二部分：真正的 TranslatePress ═════════════ */
+
+echo "\n== 第二部分：真正的 TranslatePress translate_page() ==\n";
+if ( ! $ystp_r_has_tp ) {
+    echo "SKIP: 找不到 TranslatePress（請以 --tp= 指定 translatepress-multilingual 目錄）\n";
+} else {
+    $ystp_r_tp_version = preg_match( '/^\s*Version:\s*(\S+)/mi', (string) file_get_contents( $ystp_r_tp_dir . '/index.php' ), $ystp_r_vm ) ? $ystp_r_vm[1] : '?';
+    echo "TranslatePress {$ystp_r_tp_version}（{$ystp_r_tp_dir}）\n";
+
+    require_once $ystp_r_tp_dir . '/assets/lib/simplehtmldom/simple_html_dom.php';
+    require_once $ystp_r_tp_dir . '/includes/class-uri.php';
+    require_once $ystp_r_tp_dir . '/includes/functions.php';
+    require_once $ystp_r_tp_dir . '/includes/external-functions.php'; // trp_full_trim()
+    require_once $ystp_r_tp_dir . '/includes/class-url-converter.php';
+    require_once $ystp_r_tp_dir . '/includes/class-translation-render.php';
+
+    /** 字典查詢替身：只回已翻譯字串；其他寫入方法記錄呼叫次數 */
+    class YSTP_R_Query {
+        public array $dict = [];
+        public int $lookups = 0;
+        /** @var string[] */
+        public array $looked_up = [];
+        public array $calls = [];
+        public function get_existing_translations( $strings, $language_code ) {
+            if ( ! is_array( $strings ) || [] === $strings ) {
+                return []; // 與 TRP_Query 相同：空清單不查資料庫
+            }
+            $this->lookups++;
+            $out = [];
+            foreach ( (array) $strings as $s ) {
+                $this->looked_up[] = $s;
+                if ( isset( $this->dict[ $language_code ][ $s ] ) ) {
+                    $out[ $s ] = (object) [ 'id' => 1, 'original' => $s, 'translated' => $this->dict[ $language_code ][ $s ], 'status' => 2, 'block_type' => 0 ];
+                }
+            }
+            return $out;
+        }
+        public function get_all_translation_blocks( $language_code ) { return []; }
+        public function get_constant_machine_translated() { return 1; }
+        public function get_constant_human_reviewed() { return 2; }
+        public function get_constant_not_translated() { return 0; }
+        public function get_constant_similar_translated() { return 3; }
+        public function get_untranslated_strings( $strings, $language_code ) { return []; }
+        public function original_strings_sync( $language_code, $strings ) { return []; }
+        public function __call( $name, $args ) {
+            $this->calls[] = $name;
+            return [];
+        }
+    }
+    class YSTP_R_Manager {
+        public function get_merge_rules() { return [ 'top_parents' => [ 'p', 'div', 'li', 'ol', 'ul', 'table', 'body', 'footer', 'article', 'main', 'header', 'aside', 'td', 'th' ], 'self_object_type' => [ 'translate-press' ], 'incompatible_self_closing_tags' => [] ]; }
+    }
+
+    $GLOBALS['wp_rewrite'] = new stdClass();
+
+    /** 真正的 TranslatePress 版請求：翻譯元件與網址轉換器用真的，字典查詢用替身 */
+    $ystp_r_real = static function ( array $settings, string $lang, string $uri ): YSTP_R_Query {
+        global $TRP_LANGUAGE;
+        $GLOBALS['ystp_r_options']['trp_settings'] = $settings;
+        $GLOBALS['ystp_r_cache']                   = [];
+        $GLOBALS['ystp_r_filters']                 = [];
+        $GLOBALS['ystp_r_transients']              = [];
+        $GLOBALS['wp_current_filter']              = [];
+        $TRP_LANGUAGE                              = $lang;
+        $_SERVER['REQUEST_URI']                    = $uri;
+        $_REQUEST                                  = [];
+
+        $query        = new YSTP_R_Query();
+        $query->dict  = [ 'en_US' => YSTP_R_DICT_EN ];
+        $trp          = new TRP_Translate_Press();
+        $trp->components['url_converter']       = new TRP_Url_Converter( $settings );
+        $trp->components['translation_render']  = new TRP_Translation_Render( $settings );
+        $trp->components['query']               = $query;
+        $trp->components['translation_manager'] = new YSTP_R_Manager();
+        TRP_Translate_Press::$instance          = $trp;
+        ystp_r_reset_tp_cache();
+        $class = YSTP_R_CLASS;
+        if ( class_exists( $class ) ) {
+            ( new $class() )->boot();
+        }
+        return $query;
+    };
+
+    $query = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $out   = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review' );
+    $html  = is_array( $out ) ? (string) ( $out['data']['html'] ?? '' ) : '';
+    t( 'data.html：TranslatePress 逐節點翻譯（訂單摘要／商品小計／運費／免運費／預購註記／分期預估）',
+        false !== strpos( $html, '<h3>Order summary</h3>' )
+        && false !== strpos( $html, '<span>Item subtotal</span>' )
+        && false !== strpos( $html, '<span>Shipping</span>' )
+        && false !== strpos( $html, '<span>Free shipping</span>' )
+        && false !== strpos( $html, '>In-stock and pre-order quantities are confirmed when you place the order<' )
+        && false !== strpos( $html, '<p>Installment estimate</p>' ), $html );
+    t( 'data.html：金額 NT$ 1,200 原樣保留', false !== strpos( $html, '<span class="amount">NT$ 1,200</span>' ), $html );
+    t( 'data.html：站內連結改成目前語言（/en/cart/）', false !== strpos( $html, 'href="https://example.test/en/cart/"' ), $html );
+    t( 'data.html：沒有殘留分段標記', false === stripos( $html, 'ystp-rest-seg' ) && false === strpos( ystp_r_json( $out ), 'ystp-rest-seg' ) );
+    t( '訊息欄位翻譯（付款方式無法使用／驗證卡片／購物金／提示／移券／購物車提示）',
+        is_array( $out )
+        && 'This payment method is not available right now' === $out['data']['payment_unavailable']['message']
+        && 'We charge NT$1 to verify the card and refund it right away' === $out['data']['card_binding_verification']['message']
+        && 'Nothing on this order can be paid with store credit.' === $out['data']['credit_display']['message']
+        && 'You have unlocked free shipping' === $out['data']['discount_notices'][0]['message']
+        && 'The coupon was removed' === $out['data']['coupon_adjustment']['message']
+        && [ 'Your cart was updated', 'Please refresh the page' ] === $out['data']['cart_notices'],
+        ystp_r_json( is_array( $out ) ? $out['data']['cart_notices'] : $out ) );
+    t( '純文字欄位：TranslatePress 存成 &amp; 的譯文解回 &', is_array( $out ) && 'Terms & Conditions' === $out['data']['coupon_read_notice'], is_array( $out ) ? (string) $out['data']['coupon_read_notice'] : '' );
+    $untouched = ystp_r_review_payload();
+    $same_keys = is_array( $out )
+        && $out['data']['subtotal'] === $untouched['data']['subtotal']
+        && $out['data']['nonce'] === $untouched['data']['nonce']
+        && $out['data']['checkout_url'] === $untouched['data']['checkout_url']
+        && $out['data']['payment_methods'] === $untouched['data']['payment_methods']
+        && $out['data']['credit_display']['balance_text'] === $untouched['data']['credit_display']['balance_text']
+        && $out['data']['coupon_adjustment']['code'] === $untouched['data']['coupon_adjustment']['code']
+        && $out['data']['gift_line_issues'] instanceof stdClass;
+    t( '非白名單欄位不變（金額、nonce、網址、付款方式卡片、餘額文字、券碼、物件）', $same_keys );
+    t( '一次請求字典只查一次', 1 === $query->lookups, "lookups={$query->lookups}" );
+
+    $query = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/ui' );
+    $out   = ystp_r_echo( ystp_r_checkout_ui_payload(), '/ys-ecommerce-headless/v1/checkout/ui', 'GET' );
+    $html  = is_array( $out ) ? (string) ( $out['data']['html'] ?? '' ) : '';
+    t( 'checkout/ui：表單內標題翻譯、nonce 隱藏欄位原值保留', false !== strpos( $html, '<h2>Payment method</h2>' ) && false !== strpos( $html, 'value="9f8e7d"' ), $html );
+    t( 'checkout/ui：表單加上 trp-form-language=en（之後的試算帶語言）', false !== strpos( $html, 'name="trp-form-language" value="en"' ), $html );
+    t( 'checkout/ui：texts 翻譯、顧客資料不動', is_array( $out )
+        && 'Payment method' === $out['data']['config']['ysEcCheckout']['texts']['checkout.payment']
+        && '王小明' === $out['data']['config']['ysEcCheckout']['defaultAddress']['name']
+        && '運費' === $out['data']['config']['ysEcCheckout']['lastOrderer']['name'] );
+
+    $query = $ystp_r_real( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $out   = ystp_r_echo( ystp_r_review_payload(), '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+    t( '網址沒前綴、表單帶 en：真正的 TranslatePress 也翻成英文',
+        is_array( $out ) && false !== strpos( (string) $out['data']['html'], '<h3>Order summary</h3>' )
+        && 'This payment method is not available right now' === $out['data']['payment_unavailable']['message'] );
+    t( '並把站內連結改成 /en/', is_array( $out ) && false !== strpos( (string) $out['data']['html'], 'href="https://example.test/en/cart/"' ) );
+    t( '結束後 $TRP_LANGUAGE 還原為 zh_TW', 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] );
+
+    $query  = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $render = TRP_Translate_Press::get_trp_instance()->get_component( 'translation_render' );
+    $html   = ystp_r_review_payload()['data']['html'];
+    $GLOBALS['ystp_r_filters']['rest_post_dispatch'][10][] = [ static fn( $v ) => $render->translate_page( $v ), 1 ];
+    $after_dispatch = apply_filters( 'rest_post_dispatch', $html );
+    t( '對照：在 rest_post_dispatch 內呼叫 translate_page()，TranslatePress 不翻（所以必須掛 rest_pre_echo_response）',
+        false === strpos( (string) $after_dispatch, 'Order summary' ) && false !== strpos( (string) $after_dispatch, '訂單摘要' ), (string) $after_dispatch );
+
+    $query = $ystp_r_real( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $review = ystp_r_review_payload();
+    $out    = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
+    t( '預設語言：回應逐字不變、沒有查字典', ystp_r_same( $out, $review ) && 0 === $query->lookups );
+}
+
+t( '本外掛與測試程式碼無 PHP 警告／注意', empty( $GLOBALS['ystp_r_notices'] ), implode( ' | ', array_slice( $GLOBALS['ystp_r_notices'], 0, 3 ) ) );
+
+$pass = (int) $GLOBALS['ystp_r_pass'];
+$fail = (int) $GLOBALS['ystp_r_fail'];
+echo "\nRESULT: {$pass} passed, {$fail} failed\n";
+exit( 0 === $fail ? 0 : 1 );

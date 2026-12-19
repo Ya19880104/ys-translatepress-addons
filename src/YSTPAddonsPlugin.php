@@ -49,6 +49,9 @@ class YSTPAddonsPlugin {
         // TranslatePress 後台介面精簡（前後台共用：翻譯編輯器為前台模式）
         ( new \YangSheep\TPAddons\Support\YSTPAddonsTPCleanup() )->boot();
 
+        // YS CART 購物車／結帳 REST 回應交給 TranslatePress 翻譯（非預設語言才作用）
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsRestTranslation() )->boot();
+
         if ( is_admin() ) {
             new YSTPAddonsAdmin();
             new YSTPAddonsAjaxHandler();
