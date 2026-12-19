@@ -222,6 +222,26 @@ class TRP_Translation_Manager {
 }
 
 /**
+ * 網址轉換器替身：比照 TranslatePress get_lang_from_url_string()（class-url-converter.php），
+ * 網址路徑第一段對到某語言的 slug、且該語言已發佈，就回該語言；否則 null。與「預設語言也加子目錄」設定無關。
+ */
+class YSTP_R_FakeUrlConverter {
+    public int $calls = 0;
+    public bool $throw = false;
+    public function get_lang_from_url_string( $url = null ) {
+        $this->calls++;
+        if ( $this->throw ) {
+            throw new RuntimeException( 'url converter failed' );
+        }
+        $settings = $GLOBALS['ystp_r_options']['trp_settings'] ?? [];
+        $path     = (string) parse_url( null === $url ? (string) ( $_SERVER['REQUEST_URI'] ?? '' ) : (string) $url, PHP_URL_PATH );
+        $first    = explode( '/', ltrim( $path, '/' ) )[0];
+        $code     = array_search( $first, (array) ( $settings['url-slugs'] ?? [] ), true );
+        return ( is_string( $code ) && in_array( $code, (array) ( $settings['publish-languages'] ?? [] ), true ) ) ? $code : null;
+    }
+}
+
+/**
  * translate_page() 替身
  *
  * 與 TranslatePress 相同：目前濾器不是 rest_pre_echo_response 時，REST 內容原樣回傳（class-translation-render.php 第 569 行）；
@@ -391,6 +411,7 @@ function ystp_r_request( array $settings, string $lang, string $uri ): YSTP_R_Fa
 
     $trp                                   = new TRP_Translate_Press();
     $trp->components['translation_render'] = $render;
+    $trp->components['url_converter']      = new YSTP_R_FakeUrlConverter();
     TRP_Translate_Press::$instance         = $trp;
     ystp_r_reset_tp_cache();
 
@@ -650,6 +671,34 @@ t( '網址沒有前綴、表單帶 en：翻成英文', ystp_r_same( $out, ystp_r
 t( '翻譯當下 $TRP_LANGUAGE 為 en_US', [ 'en_US' ] === array_values( array_unique( $fake->languages_seen ) ), implode( ',', $fake->languages_seen ) );
 t( '翻譯後 $TRP_LANGUAGE 還原為 zh_TW', 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] );
 
+// 網址本身帶語言前綴時以網址為準：預設語言前綴（/zh/）不讓表單參數改成其他語言
+foreach ( [
+    '開「預設語言也加子目錄」' => ystp_r_settings( [ 'add-subdirectory-to-default-language' => 'yes' ] ),
+    '沒開「預設語言也加子目錄」' => $base,
+] as $label => $settings ) {
+    $fake = ystp_r_request( $settings, 'zh_TW', '/zh/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $out  = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+    t( "網址帶預設語言前綴 /zh/（{$label}）、表單帶 en：以網址為準，不翻、不呼叫 TranslatePress",
+        $out === $review && 0 === $fake->calls && 'zh_TW' === $GLOBALS['TRP_LANGUAGE'], "calls={$fake->calls}" );
+}
+
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+unset( TRP_Translate_Press::$instance->components['url_converter'] );
+$out  = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+t( '取不到網址轉換器、表單帶 en：無法確認網址沒有語言前綴，不翻、不呼叫 TranslatePress', $out === $review && 0 === $fake->calls, "calls={$fake->calls}" );
+
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+TRP_Translate_Press::$instance->components['url_converter']->throw = true;
+$escaped = null;
+try {
+    $out = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+} catch ( \Throwable $e ) {
+    $out     = null;
+    $escaped = get_class( $e );
+}
+t( '網址轉換器丟例外、表單帶 en：例外不外漏，回應逐字不變、不呼叫 TranslatePress',
+    null === $escaped && $out === $review && 0 === $fake->calls && 'zh_TW' === $GLOBALS['TRP_LANGUAGE'], (string) $escaped );
+
 foreach ( [
     '預設語言 slug（zh）'                 => 'zh',
     '未發佈語言 slug（ja）'               => 'ja',
@@ -853,6 +902,12 @@ if ( ! $ystp_r_has_tp ) {
         && 'This payment method is not available right now' === $out['data']['payment_unavailable']['message'] );
     t( '並把站內連結改成 /en/', is_array( $out ) && false !== strpos( (string) $out['data']['html'], 'href="https://example.test/en/cart/"' ) );
     t( '結束後 $TRP_LANGUAGE 還原為 zh_TW', 'zh_TW' === $GLOBALS['TRP_LANGUAGE'] );
+
+    $query  = $ystp_r_real( array_merge( $base, [ 'add-subdirectory-to-default-language' => 'yes' ] ), 'zh_TW', '/zh/wp-json/ys-ecommerce-headless/v1/checkout/review' );
+    $review = ystp_r_review_payload();
+    $out    = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review', 'POST', [ 'trp-form-language' => 'en' ] );
+    t( '真正的 TranslatePress：網址帶 /zh/（預設語言也加子目錄）、表單帶 en：以網址為準，回應逐字不變、沒有查字典',
+        ystp_r_same( $out, $review ) && 0 === $query->lookups && 'zh_TW' === $GLOBALS['TRP_LANGUAGE'], "lookups={$query->lookups}" );
 
     $query  = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/review' );
     $render = TRP_Translate_Press::get_trp_instance()->get_component( 'translation_render' );

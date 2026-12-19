@@ -11,7 +11,7 @@
  * 交給 TranslatePress 翻譯：
  * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout 的路由
  * - 只翻白名單欄位（依鍵名，見 KIND_* 常數）；金額、ID、網址、nonce、代碼等其他欄位一律不碰
- * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有前綴時，看請求帶的 trp-form-language
+ * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有語言前綴時，才看請求帶的 trp-form-language
  *   （TranslatePress 在非預設語言頁的表單自動加上的語言參數）
  * - 預設語言、TranslatePress 不可用、濾器關閉時完全不動
  * - 翻譯出錯時回原字串，不擋購物車與結帳
@@ -174,9 +174,10 @@ class YSTPAddonsRestTranslation {
     /**
      * 目標語言
      *
-     * 先看 TranslatePress 依網址前綴決定的 $TRP_LANGUAGE；是預設語言時，再看請求帶的
-     * trp-form-language（比照 TranslatePress：值必須與某語言的網址 slug 完全相同），
+     * 先看 TranslatePress 依網址前綴決定的 $TRP_LANGUAGE；是預設語言、且網址本身沒有語言前綴時，
+     * 再看請求帶的 trp-form-language（比照 TranslatePress：值必須與某語言的網址 slug 完全相同），
      * 且該語言已發佈、不是預設語言，才在翻譯期間暫時切換 $TRP_LANGUAGE。
+     * 網址帶語言前綴（含開啟「預設語言也加子目錄」時的預設語言前綴）時以網址為準。
      *
      * @param object $request WP_REST_Request
      * @return array{language: string, override: bool}|null null＝不翻
@@ -202,6 +203,11 @@ class YSTPAddonsRestTranslation {
             return null;
         }
 
+        // 網址本身帶語言前綴時以網址為準，不讓表單參數改語言
+        if ( ! $this->url_without_language_prefix() ) {
+            return null;
+        }
+
         $slugs     = $settings['url-slugs'] ?? [];
         $published = $settings['publish-languages'] ?? [];
         if ( ! is_array( $slugs ) || ! is_array( $published ) ) {
@@ -212,6 +218,24 @@ class YSTPAddonsRestTranslation {
             return null;
         }
         return [ 'language' => $code, 'override' => true ];
+    }
+
+    /**
+     * 目前網址確定沒有語言前綴
+     *
+     * 用 TranslatePress 的 get_lang_from_url_string()：網址路徑第一段對到已發佈語言的 slug 就回該語言，否則回 null。
+     * 取不到網址轉換器或判斷出錯時回 false：無法確認網址沒有前綴，就不採用表單參數。
+     */
+    private function url_without_language_prefix(): bool {
+        $converter = YSTPAddonsTP::component( 'url_converter' );
+        if ( ! is_object( $converter ) || ! method_exists( $converter, 'get_lang_from_url_string' ) ) {
+            return false;
+        }
+        try {
+            return null === $converter->get_lang_from_url_string();
+        } catch ( \Throwable $e ) {
+            return false;
+        }
     }
 
     /**
