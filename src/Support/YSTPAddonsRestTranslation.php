@@ -11,9 +11,10 @@
  * 交給 TranslatePress 翻譯：
  * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout 的路由
  * - 只翻白名單欄位（依鍵名，見 KIND_* 常數）；金額、ID、網址、nonce、代碼等其他欄位一律不碰
- * - 名稱欄位（迷你購物車重畫時顯示的商品名、規格名稱，與溫層名稱）只認從回應最外層算起的完整路徑，見 NAME_PATHS。
- *   YS CART 模板以 esc_html() 輸出這些名稱，TranslatePress 首次渲染時以頁面上的寫法查字串表；送翻前比照轉換，
- *   查到的就是首次渲染同一筆譯文。沒有譯文時回原值，一個字元都不改
+ * - 名稱欄位（迷你購物車重畫時顯示的商品名、規格名稱、溫層名稱，與購物車頁重畫折扣列的折扣名稱）只認從回應最外層
+ *   算起的完整路徑，見 NAME_PATHS。YS CART 模板以 esc_html() 輸出這些名稱，TranslatePress 首次渲染時以頁面上的寫法
+ *   查字串表；送翻前比照轉換，查到的就是首次渲染同一筆譯文。沒有譯文時回原值，一個字元都不改
+ * - 迷你購物車重畫組合購列的小字（combo_note）也只認完整路徑，當純文字欄位翻，見 TEXT_PATHS
  * - 物件只進入 meta.mini_cart_preorder.lines（迷你購物車重畫時的預購件數句，購物車行 key => 句子；
  *   從回應最外層算起的完整路徑），只翻其中的字串值，仍輸出同鍵、同順序的物件；其他物件原樣保留
  * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有語言前綴時，才看請求帶的 trp-form-language
@@ -54,12 +55,24 @@ class YSTPAddonsRestTranslation {
      * 名稱欄位的完整路徑（從回應最外層算起的鍵；null＝任一鍵）
      *
      * 購物車快照（GET /cart 與購物車寫入路由的 data）裡，迷你購物車重畫用到的商品名 items.*.title、
-     * 規格名稱 items.*.variant_label，以及溫層分頁的溫層名稱 partitions.*.title。其他位置的 title、name 不算。
+     * 規格名稱 items.*.variant_label、溫層分頁的溫層名稱 partitions.*.title，以及購物車頁重畫折扣列時
+     * 讀的折扣明細名稱 totals.breakdown.*.title（活動名、會員等級折扣、「優惠券：代碼」）。其他位置的 title、name 不算。
      */
     private const NAME_PATHS = [
         [ 'data', 'items', null, 'title' ],
         [ 'data', 'items', null, 'variant_label' ],
         [ 'data', 'partitions', null, 'title' ],
+        [ 'data', 'totals', 'breakdown', null, 'title' ],
+    ];
+
+    /**
+     * 只認完整路徑的純文字欄位（從回應最外層算起的鍵；null＝任一鍵）
+     *
+     * 迷你購物車重畫組合購列時顯示的小字 items.*.combo_note（例：套組內、連動配件）。
+     * 其他位置的 combo_note 不算；同一行的 option_lines（顧客填的選項值）不翻。
+     */
+    private const TEXT_PATHS = [
+        [ 'data', 'items', null, 'combo_note' ],
     ];
 
     /** HTML 片段欄位：鍵名完全相符，另含所有以 _html 結尾的鍵 */
@@ -271,7 +284,7 @@ class YSTPAddonsRestTranslation {
      * 走訪回應，對每個白名單字串呼叫 $visit( 原字串, 種類 ) 並以回傳值取代
      *
      * 只走陣列；物件（例如輸出成 JSON {} 的 stdClass）原樣保留，只有 TEXT_MAP_PATHS 位置的 stdClass
-     * 會進入（見 walk_text_object()）。NAME_PATHS 位置的字串視為名稱，優先於依鍵名判斷。
+     * 會進入（見 walk_text_object()）。NAME_PATHS 位置的字串視為名稱、TEXT_PATHS 位置的字串視為純文字，優先於依鍵名判斷。
      *
      * @param array<mixed>     $node
      * @param callable         $visit     function( string $value, string $kind ): string
@@ -289,7 +302,7 @@ class YSTPAddonsRestTranslation {
                 continue;
             }
             if ( is_string( $value ) ) {
-                $kind = self::is_name( $path, $key ) ? self::KIND_NAME : ( $list_kind ?? self::kind_of( $key ) );
+                $kind = self::path_kind( $path, $key ) ?? $list_kind ?? self::kind_of( $key );
                 if ( null !== $kind && self::translatable( $value ) ) {
                     $node[ $key ] = $visit( $value, $kind );
                 }
@@ -319,14 +332,30 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
-     * 這個字串是否在名稱欄位（父節點路徑加上自己的鍵，與 NAME_PATHS 其中一條長度相同、逐段相同；null 位置任一鍵都算）
+     * 依完整路徑決定的種類：在 NAME_PATHS 是名稱、在 TEXT_PATHS 是純文字，都不在回 null（改依鍵名判斷）
      *
      * @param array<int|string> $path 從回應最外層到父節點的鍵
      * @param int|string        $key  字串自己的鍵
      */
-    private static function is_name( array $path, $key ): bool {
+    private static function path_kind( array $path, $key ): ?string {
         $full = array_merge( $path, [ $key ] );
-        foreach ( self::NAME_PATHS as $pattern ) {
+        if ( self::matches_any( $full, self::NAME_PATHS ) ) {
+            return self::KIND_NAME;
+        }
+        if ( self::matches_any( $full, self::TEXT_PATHS ) ) {
+            return self::KIND_TEXT;
+        }
+        return null;
+    }
+
+    /**
+     * 路徑是否與其中一條樣式長度相同、逐段相同（null 位置任一鍵都算）
+     *
+     * @param array<int|string>                   $full     從回應最外層算起的鍵
+     * @param array<int, array<int, string|null>> $patterns
+     */
+    private static function matches_any( array $full, array $patterns ): bool {
+        foreach ( $patterns as $pattern ) {
             if ( count( $pattern ) !== count( $full ) ) {
                 continue;
             }
