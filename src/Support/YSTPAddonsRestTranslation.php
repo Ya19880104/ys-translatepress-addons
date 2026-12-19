@@ -11,6 +11,9 @@
  * 交給 TranslatePress 翻譯：
  * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout 的路由
  * - 只翻白名單欄位（依鍵名，見 KIND_* 常數）；金額、ID、網址、nonce、代碼等其他欄位一律不碰
+ * - 名稱欄位（迷你購物車重畫時顯示的商品名、規格名稱，與溫層名稱）只認從回應最外層算起的完整路徑，見 NAME_PATHS。
+ *   YS CART 模板以 esc_html() 輸出這些名稱，TranslatePress 首次渲染時以頁面上的寫法查字串表；送翻前比照轉換，
+ *   查到的就是首次渲染同一筆譯文。沒有譯文時回原值，一個字元都不改
  * - 物件只進入 meta.mini_cart_preorder.lines（迷你購物車重畫時的預購件數句，購物車行 key => 句子；
  *   從回應最外層算起的完整路徑），只翻其中的字串值，仍輸出同鍵、同順序的物件；其他物件原樣保留
  * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有語言前綴時，才看請求帶的 trp-form-language
@@ -43,6 +46,21 @@ class YSTPAddonsRestTranslation {
 
     /** 欄位種類：純文字（前端以文字顯示，譯文解回 HTML 實體） */
     private const KIND_TEXT = 'text';
+
+    /** 欄位種類：名稱（前端以文字顯示；送翻前轉成頁面上的寫法，譯文解回 HTML 實體） */
+    private const KIND_NAME = 'name';
+
+    /**
+     * 名稱欄位的完整路徑（從回應最外層算起的鍵；null＝任一鍵）
+     *
+     * 購物車快照（GET /cart 與購物車寫入路由的 data）裡，迷你購物車重畫用到的商品名 items.*.title、
+     * 規格名稱 items.*.variant_label，以及溫層分頁的溫層名稱 partitions.*.title。其他位置的 title、name 不算。
+     */
+    private const NAME_PATHS = [
+        [ 'data', 'items', null, 'title' ],
+        [ 'data', 'items', null, 'variant_label' ],
+        [ 'data', 'partitions', null, 'title' ],
+    ];
 
     /** HTML 片段欄位：鍵名完全相符，另含所有以 _html 結尾的鍵 */
     private const HTML_KEYS = [ 'html', 'addon_offers' ];
@@ -120,9 +138,10 @@ class YSTPAddonsRestTranslation {
         $previous   = $TRP_LANGUAGE ?? null;
         $overridden = false;
         try {
+            // 以送出的寫法去重：同一個原值在名稱欄位與文字欄位的送法可能不同
             $strings = [];
-            $this->walk( $result, static function ( string $value ) use ( &$strings ): string {
-                $strings[ $value ] = true;
+            $this->walk( $result, static function ( string $value, string $kind ) use ( &$strings ): string {
+                $strings[ self::prepare( $value, $kind ) ] = true;
                 return $value;
             } );
             if ( [] === $strings ) {
@@ -142,7 +161,8 @@ class YSTPAddonsRestTranslation {
             $map = $this->translate_strings( $render, array_map( 'strval', array_keys( $strings ) ) );
 
             return $this->walk( $result, static function ( string $value, string $kind ) use ( $map ): string {
-                return isset( $map[ $value ] ) ? self::finish( $value, $map[ $value ], $kind ) : $value;
+                $sent = self::prepare( $value, $kind );
+                return isset( $map[ $sent ] ) ? self::finish( $value, $sent, $map[ $sent ], $kind ) : $value;
             } );
         } catch ( \Throwable $e ) {
             // 翻譯出錯一律回原回應，不擋購物車與結帳
@@ -251,7 +271,7 @@ class YSTPAddonsRestTranslation {
      * 走訪回應，對每個白名單字串呼叫 $visit( 原字串, 種類 ) 並以回傳值取代
      *
      * 只走陣列；物件（例如輸出成 JSON {} 的 stdClass）原樣保留，只有 TEXT_MAP_PATHS 位置的 stdClass
-     * 會進入（見 walk_text_object()）。
+     * 會進入（見 walk_text_object()）。NAME_PATHS 位置的字串視為名稱，優先於依鍵名判斷。
      *
      * @param array<mixed>     $node
      * @param callable         $visit     function( string $value, string $kind ): string
@@ -269,7 +289,7 @@ class YSTPAddonsRestTranslation {
                 continue;
             }
             if ( is_string( $value ) ) {
-                $kind = $list_kind ?? self::kind_of( $key );
+                $kind = self::is_name( $path, $key ) ? self::KIND_NAME : ( $list_kind ?? self::kind_of( $key ) );
                 if ( null !== $kind && self::translatable( $value ) ) {
                     $node[ $key ] = $visit( $value, $kind );
                 }
@@ -296,6 +316,28 @@ class YSTPAddonsRestTranslation {
      */
     private static function is_text_map( array $path ): bool {
         return in_array( $path, self::TEXT_MAP_PATHS, true );
+    }
+
+    /**
+     * 這個字串是否在名稱欄位（父節點路徑加上自己的鍵，與 NAME_PATHS 其中一條長度相同、逐段相同；null 位置任一鍵都算）
+     *
+     * @param array<int|string> $path 從回應最外層到父節點的鍵
+     * @param int|string        $key  字串自己的鍵
+     */
+    private static function is_name( array $path, $key ): bool {
+        $full = array_merge( $path, [ $key ] );
+        foreach ( self::NAME_PATHS as $pattern ) {
+            if ( count( $pattern ) !== count( $full ) ) {
+                continue;
+            }
+            foreach ( $pattern as $i => $expected ) {
+                if ( null !== $expected && $expected !== $full[ $i ] ) {
+                    continue 2;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -353,12 +395,12 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
-     * 翻譯一組字串，回傳 原字串 => 譯文
+     * 翻譯一組字串，回傳 送出的字串 => 譯文
      *
      * 先合併成一份內容只翻一次；合併結果拆不回時改逐字串翻；仍失敗的字串保留原文。
      *
      * @param object   $render  TranslatePress 的 translation_render 元件
-     * @param string[] $strings 已去重的原字串
+     * @param string[] $strings 已去重的送出字串（見 prepare()）
      * @return array<string, string>
      */
     private function translate_strings( object $render, array $strings ): array {
@@ -433,13 +475,34 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
+     * 送去翻譯的寫法
+     *
+     * 名稱欄位比照 YS CART 模板以 esc_html() 轉成頁面上的寫法（例：' 變 &#039;、& 變 &amp;），
+     * TranslatePress 首次渲染時就是用這個寫法查字串表。其他欄位原樣送出。
+     */
+    private static function prepare( string $value, string $kind ): string {
+        if ( self::KIND_NAME !== $kind ) {
+            return $value;
+        }
+        return function_exists( 'esc_html' ) ? (string) esc_html( $value ) : htmlspecialchars( $value, ENT_QUOTES, 'UTF-8', false );
+    }
+
+    /**
      * 依欄位種類整理譯文
      *
-     * 純文字欄位：原文沒有 HTML 實體時，把譯文裡的實體解回（TranslatePress 存譯文時會把 & 寫成 &amp;，
+     * 回來的字串與送出的字串相同（沒有譯文）時回原值。
+     * 純文字與名稱欄位：原值沒有 HTML 實體時，把譯文裡的實體解回（TranslatePress 存譯文時會把 & 寫成 &amp;，
      * 前端以文字顯示會直接看到 &amp;）。HTML 片段原樣使用。
+     *
+     * @param string $original   原值
+     * @param string $sent       送去翻譯的寫法（見 prepare()）
+     * @param string $translated TranslatePress 回來的字串
      */
-    private static function finish( string $original, string $translated, string $kind ): string {
-        if ( self::KIND_TEXT === $kind && 1 !== preg_match( '/&(?:[a-z][a-z0-9]*|#[0-9]+|#x[0-9a-f]+);/i', $original ) ) {
+    private static function finish( string $original, string $sent, string $translated, string $kind ): string {
+        if ( $translated === $sent ) {
+            return $original;
+        }
+        if ( self::KIND_HTML !== $kind && 1 !== preg_match( '/&(?:[a-z][a-z0-9]*|#[0-9]+|#x[0-9a-f]+);/i', $original ) ) {
             return html_entity_decode( $translated, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
         }
         return $translated;

@@ -2,6 +2,22 @@
 
 本檔案記錄所有重要變更，格式依循 [Keep a Changelog](https://keepachangelog.com/)。
 
+## [0.18.4] - 2026-12-20 — 修正：非預設語言頁的迷你購物車重畫後商品名變回原文
+
+### 修正
+- **YS CART 迷你購物車重畫時商品名、規格名稱是原文**：英文等非預設語言頁加入購物車後，迷你購物車依 `GET /cart`（`navigation_surface=mini_cart`）回應的 `data.items` 重畫。0.18.3 不處理商品名與規格名稱，所以首次渲染是譯文（頁面輸出由 TranslatePress 翻譯）、重畫後變回原文。現把以下名稱欄位交給 TranslatePress 翻譯：
+  - 欄位：商品名 `data.items.*.title`、規格名稱 `data.items.*.variant_label`、溫層名稱 `data.partitions.*.title`（例如沒有啟用多溫層時的「一般商品」）。只認從回應最外層算起的這三條路徑；`GET /cart` 與加入、修改數量、移除、套用優惠碼等購物車寫入路由回應的 `data.items` 都適用（寫入路由的回應沒有 `partitions`）。
+  - 譯文來源：送去翻譯前比照 YS CART 模板以 `esc_html()` 轉成頁面上的寫法（例如 `'` 寫成 `&#039;`、`&` 寫成 `&amp;`），與迷你購物車首次渲染查的是 TranslatePress 字串表的同一筆譯文；譯文的 HTML 實體解回一般字元。
+  - 字串表沒有譯文時，名稱維持原值（逐字不變）。
+  - 不處理：其他位置的 `title`、`name`（如付款方式、折扣明細 `totals.breakdown`、贈品 `gift_offers`、巢狀的 `data.cart`）、選項文字 `option_lines`、組合小字 `combo_note`、SKU、金額、ID、網址。
+
+### 說明
+- **「已加入購物車。」「優惠碼無效或已停用。」沒有翻譯**：這兩句是 `POST /cart/items`、`POST /cart/coupon` 回應的 `message`，0.18.3 起已交給 TranslatePress。它們只出現在 REST 回應、頁面輸出沒有這兩句，YS CART 也不是以 `__()` 輸出，所以 TranslatePress 字串表沒有譯文，沒開自動翻譯時照原文顯示。字句第一次經過時，TranslatePress 會把它加進字串表（尚未翻譯）；請到 TranslatePress「字串翻譯」的一般字串搜尋該句並填寫譯文，之後的回應就是譯文。溫層名稱「一般商品」在只有一個溫層時頁面不顯示，處理方式相同。
+- 開啟 TranslatePress 自動翻譯時，字串表沒有的名稱與字句比照一般頁面送自動翻譯。
+
+### 新增
+- 單元測試 `tests/unit/rest-translation.php` 補：名稱欄位的路徑範圍、送出的寫法、沒有譯文時逐字不變、出錯時回原值；以真正的 TranslatePress 驗證名稱與迷你購物車模板片段的首次渲染查同一筆字典原文、顯示同一句，以及字串表沒有譯文的訊息回原文並寫入字串表、有譯文就翻。購物車回應夾具改成 YS CART 的實際形狀（購物車行 key、`title`、`variant_label`、`partitions`）。
+
 ## [0.18.3] - 2026-12-19 — 修正：YS CART 購物車與結帳的 REST 回應在非預設語言不翻譯
 
 ### 修正
