@@ -11,8 +11,9 @@
  * - 翻譯出錯（丟例外、回非字串、回空字串、標記拆不回）時回原字串，不擋請求
  * - 一次請求只呼叫一次 translate_page()（字串去重後合併），拆不回才逐欄位
  * - 物件（{}）維持物件；純文字欄位的譯文解回 HTML 實體
- * - 物件只進入 mini_cart_preorder.lines（購物車行 key => 預購件數句）：只翻直接的字串值，鍵、順序、型別不變，
- *   原物件不被改寫；已是目標語言或字典沒有譯文的句子原樣保留；其他物件不進入
+ * - 物件只進入 meta.mini_cart_preorder.lines（從回應最外層算起的完整路徑；購物車行 key => 預購件數句）：
+ *   只翻直接的字串值，鍵、順序、型別不變，原物件不被改寫；已是目標語言或字典沒有譯文的句子原樣保留；
+ *   其他位置的 mini_cart_preorder.lines 與其他物件不進入
  *
  * 第二部分（找得到 TranslatePress 原始碼時執行）：載入真正的 TRP_Translation_Render::translate_page()、
  * TRP_Url_Converter 與 simple_html_dom，字典查詢用替身，驗證：
@@ -893,6 +894,31 @@ $fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/ca
 $out  = ystp_r_echo( ystp_r_preorder_payload( [ 5 => YSTP_R_PRE1_ZH, 2 => YSTP_R_PRE3_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
 $lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
 t( 'lines 是陣列時：照樣只翻字串，仍是陣列、鍵與順序不變', is_array( $lines ) && [ 5 => YSTP_R_PRE1_EN, 2 => YSTP_R_PRE3_EN ] === $lines && [ 5, 2 ] === array_keys( $lines ), ystp_r_compact_json( $lines ) );
+
+$fake  = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out   = ystp_r_echo( ystp_r_preorder_payload( [ 8 => YSTP_R_PRE4_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
+t( 'lines 是陣列時：件數句是純文字，字典譯文的 &amp; 解回 &', is_array( $lines ) && [ 8 => YSTP_R_PRE4_EN ] === $lines, ystp_r_compact_json( $lines ) );
+
+// 只認從回應最外層算起的 meta.mini_cart_preorder.lines
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$in   = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH ], [
+    'partition' => [ 'mini_cart_preorder' => [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE1_ZH ] ] ], // meta 底下更深一層
+] );
+$in['data']['mini_cart_preorder']         = [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE1_ZH ] ];         // data 底下
+$in['data']['meta']                       = [ 'mini_cart_preorder' => [ 'surface' => 'mini_cart', 'lines' => (object) [ 3 => YSTP_R_PRE3_ZH ] ] ]; // data.meta 底下
+$in['data']['list']                       = [ 'mini_cart_preorder' => [ 'surface' => 'mini_cart', 'lines' => [ 5 => YSTP_R_PRE3_ZH ] ] ]; // 別處的陣列形式
+$in['mini_cart_preorder']                 = [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE3_ZH ] ];         // 最外層
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$want = $in;
+$want['meta']['mini_cart_preorder']['lines'] = (object) [ 0 => YSTP_R_PRE1_EN ];
+t( '只認 meta.mini_cart_preorder.lines：meta 底下更深一層、data、data.meta、別處的陣列形式、最外層的 mini_cart_preorder.lines 都不進入',
+    ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+t( '其他位置的 mini_cart_preorder.lines 原樣保留（同一個實例）', is_array( $out )
+    && $out['meta']['partition']['mini_cart_preorder']['lines'] === $in['meta']['partition']['mini_cart_preorder']['lines']
+    && $out['data']['mini_cart_preorder']['lines'] === $in['data']['mini_cart_preorder']['lines']
+    && $out['data']['meta']['mini_cart_preorder']['lines'] === $in['data']['meta']['mini_cart_preorder']['lines']
+    && $out['mini_cart_preorder']['lines'] === $in['mini_cart_preorder']['lines'] );
 
 $fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
 $out  = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 4 => YSTP_R_PRE1_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
