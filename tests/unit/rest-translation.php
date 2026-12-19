@@ -11,6 +11,8 @@
  * - 翻譯出錯（丟例外、回非字串、回空字串、標記拆不回）時回原字串，不擋請求
  * - 一次請求只呼叫一次 translate_page()（字串去重後合併），拆不回才逐欄位
  * - 物件（{}）維持物件；純文字欄位的譯文解回 HTML 實體
+ * - 物件只進入 mini_cart_preorder.lines（購物車行 key => 預購件數句）：只翻直接的字串值，鍵、順序、型別不變，
+ *   原物件不被改寫；已是目標語言或字典沒有譯文的句子原樣保留；其他物件不進入
  *
  * 第二部分（找得到 TranslatePress 原始碼時執行）：載入真正的 TRP_Translation_Render::translate_page()、
  * TRP_Url_Converter 與 simple_html_dom，字典查詢用替身，驗證：
@@ -393,7 +395,24 @@ const YSTP_R_DICT_EN = [
     '付款方式'                       => 'Payment method',
     '小計'                           => 'Subtotal',
     '庫存不足'                       => 'Out of stock',
+    '預購 1 件（以下單當下為準）'    => '1 item on pre-order (confirmed when you place the order)',
+    '預購 3 件（以下單當下為準）'    => '3 items on pre-order (confirmed when you place the order)',
+    '預購 4 件（以下單當下為準）'    => '4 items on pre-order &amp; confirmed when you place the order',
 ];
+
+/** 迷你購物車預購件數句（YS CART YSPreorderStorefront::mini_cart_counts() 的預設句型） */
+const YSTP_R_PRE1_ZH = '預購 1 件（以下單當下為準）';
+const YSTP_R_PRE1_EN = '1 item on pre-order (confirmed when you place the order)';
+const YSTP_R_PRE3_ZH = '預購 3 件（以下單當下為準）';
+const YSTP_R_PRE3_EN = '3 items on pre-order (confirmed when you place the order)';
+/** 字典譯文含 &amp;（TranslatePress 存譯文時會把 & 寫成 &amp;） */
+const YSTP_R_PRE4_ZH = '預購 4 件（以下單當下為準）';
+const YSTP_R_PRE4_EN = '4 items on pre-order & confirmed when you place the order';
+/** 字典沒有譯文的中文句 */
+const YSTP_R_PRE2_ZH = '預購 2 件（以下單當下為準）';
+/** 站方以 ys_ec_preorder_counts_text 濾器在英文頁直接回英文的句子（字典沒有這句） */
+const YSTP_R_PRE_EN_SITE    = 'Pre-order: 1 item will ship as pre-order (confirmed when you place the order)';
+const YSTP_R_PRE_EN_SPECIAL = "Pre-order: 2 items won't ship until they're back & confirmed";
 
 /** 模擬一次新的 REST 請求（TranslatePress 已依網址決定 $TRP_LANGUAGE） */
 function ystp_r_request( array $settings, string $lang, string $uri ): YSTP_R_FakeRender {
@@ -510,7 +529,7 @@ function ystp_r_cart_payload(): array {
             'cart_scope'           => 'default',
             'partition_navigation' => [ 'surface' => 'mini_cart', 'html' => '<nav><a href="https://example.test/cart/">小計</a></nav>' ],
             'mini_cart_footer'     => [ 'surface' => 'mini_cart', 'html' => '<div class="foot">運費</div>' ],
-            'mini_cart_preorder'   => [ 'surface' => 'mini_cart', 'lines' => (object) [ '0' => [ 'preorder' => 1 ] ] ],
+            'mini_cart_preorder'   => [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE3_ZH ] ],
             'cart_page'            => [ 'surface' => 'cart', 'items_html' => '<tr><td>小計</td></tr>', 'thresholds_html' => '<p>已達免運門檻</p>' ],
             'addon_offers'         => '<section><h3>付款方式</h3></section>',
             'addon_offer_styles'   => '.ys-ec-addon::after{content:"運費"}',
@@ -524,6 +543,7 @@ function ystp_r_cart_expected(): array {
     $e['meta']['promotion_hint']['message']       = 'You have unlocked free shipping';
     $e['meta']['partition_navigation']['html']    = '<nav><a href="https://example.test/cart/">Subtotal</a></nav>';
     $e['meta']['mini_cart_footer']['html']        = '<div class="foot">Shipping</div>';
+    $e['meta']['mini_cart_preorder']['lines']     = (object) [ 0 => YSTP_R_PRE1_EN, 3 => YSTP_R_PRE3_EN ];
     $e['meta']['cart_page']['items_html']         = '<tr><td>Subtotal</td></tr>';
     $e['meta']['cart_page']['thresholds_html']    = '<p>You have unlocked free shipping</p>';
     $e['meta']['addon_offers']                    = '<section><h3>Payment method</h3></section>';
@@ -587,7 +607,7 @@ t( '送去翻譯的內容不含金額欄位、nonce、網址、代碼', isset( $
 echo "\n== B. 英文頁 cart（快照＋迷你購物車片段） ==\n";
 $fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart?surface=mini_cart' );
 $out  = ystp_r_echo( ystp_r_cart_payload(), '/ys-ecommerce-headless/v1/cart', 'GET' );
-t( 'meta 片段、加購區、提示句、試用句翻譯；商品名、選項、組合註記、CSS、圖片網址不動', ystp_r_same( $out, ystp_r_cart_expected() ), ystp_r_diff( $out, ystp_r_cart_expected() ) );
+t( 'meta 片段、加購區、提示句、試用句、預購件數句翻譯；商品名、選項、組合註記、CSS、圖片網址不動',ystp_r_same( $out, ystp_r_cart_expected() ), ystp_r_diff( $out, ystp_r_cart_expected() ) );
 t( 'meta.mini_cart_preorder.lines 仍是物件', is_array( $out ) && ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) instanceof stdClass );
 t( 'cart 也只呼叫一次 translate_page()', 1 === $fake->calls, "calls={$fake->calls}" );
 
@@ -767,6 +787,136 @@ foreach ( $GLOBALS['ystp_r_filters']['rest_pre_echo_response'] ?? [] as $prio =>
 }
 t( '掛在 rest_pre_echo_response（優先序 20、3 個參數）', [ '20/3' ] === $hooked, implode( ',', $hooked ) );
 
+echo "\n== I. 物件形式的預購件數句（meta.mini_cart_preorder.lines） ==\n";
+
+/**
+ * GET /cart（navigation_surface=mini_cart）的回應形狀（YS CART YSCartController::get_cart()）：
+ * meta.mini_cart_preorder＝{ surface: mini_cart, lines: (object) [ 購物車行 key => 件數句 ] }
+ */
+function ystp_r_preorder_payload( $lines, array $extra_meta = [] ): array {
+    return [
+        'success' => true,
+        'code'    => 'cart_snapshot',
+        'message' => '',
+        'data'    => [ 'items' => [], 'gift_line_issues' => new stdClass() ],
+        'meta'    => array_merge( [
+            'cart_count'         => 2,
+            'timestamp'          => 1766100000,
+            'mini_cart_preorder' => [ 'surface' => 'mini_cart', 'lines' => $lines ],
+        ], $extra_meta ),
+    ];
+}
+
+function ystp_r_compact_json( $v ): string {
+    return (string) json_encode( $v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES );
+}
+
+/** 公開屬性的非 stdClass 物件（放在 lines 位置也不進入） */
+class YSTP_R_LinesObject {
+    public $line = YSTP_R_PRE1_ZH;
+}
+
+$mini = [ 'navigation_surface' => 'mini_cart' ];
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart?navigation_surface=mini_cart' );
+$in   = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE3_ZH ] );
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$got  = ystp_r_compact_json( is_array( $out ) ? ( $out['meta']['mini_cart_preorder'] ?? null ) : $out );
+$want = ystp_r_compact_json( [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE1_EN, 3 => YSTP_R_PRE3_EN ] ] );
+t( '中文件數句＋字典有譯文：翻成英文，輸出仍是 {"surface":"mini_cart","lines":{"0":…,"3":…}}', $want === $got, "實際：{$got}\n應為：{$want}" );
+t( 'lines 仍是 stdClass', is_array( $out ) && ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) instanceof stdClass );
+t( '其他欄位逐字不變（surface、cart_count、空物件 gift_line_issues）', is_array( $out )
+    && 'mini_cart' === $out['meta']['mini_cart_preorder']['surface'] && 2 === $out['meta']['cart_count']
+    && $out['data']['gift_line_issues'] instanceof stdClass && '{}' === ystp_r_compact_json( $out['data']['gift_line_issues'] ) );
+t( '一次請求只呼叫一次 translate_page()', 1 === $fake->calls, "calls={$fake->calls}" );
+t( '原回應的 lines 物件沒被改寫（仍是中文）', YSTP_R_PRE1_ZH === $in['meta']['mini_cart_preorder']['lines']->{'0'}
+    && YSTP_R_PRE3_ZH === $in['meta']['mini_cart_preorder']['lines']->{'3'} );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$got  = ystp_r_compact_json( is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : $out );
+t( '只有第 0 行（單溫層）：仍輸出 JSON 物件 {"0":…}，不變成陣列', '{"0":"' . YSTP_R_PRE1_EN . '"}' === $got, $got );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( ystp_r_preorder_payload( (object) [ 3 => YSTP_R_PRE3_ZH, 0 => YSTP_R_PRE1_ZH, 'qty' => 7, 'count' => '12', 'link' => 'https://example.test/cart/', 'none' => null, 'nested' => [ 'message' => '運費' ] ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$got  = ystp_r_compact_json( is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : $out );
+$want = ystp_r_compact_json( (object) [ 3 => YSTP_R_PRE3_EN, 0 => YSTP_R_PRE1_EN, 'qty' => 7, 'count' => '12', 'link' => 'https://example.test/cart/', 'none' => null, 'nested' => [ 'message' => '運費' ] ] );
+t( '鍵、順序、型別不變：只翻直接的字串值，數字、數字字串、網址、null、巢狀值原樣', $want === $got, "實際：{$got}\n應為：{$want}" );
+$seg_count = isset( $fake->inputs[0] ) ? substr_count( $fake->inputs[0], '<ystp-rest-seg ' ) : -1;
+t( '物件內只有兩句件數句送去翻譯（數字字串、網址不送）', 2 === $seg_count, "segments={$seg_count}" );
+
+// 站方已讓件數句在英文頁直接回英文：英文原文進、英文原文出
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$in   = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE_EN_SITE, 3 => YSTP_R_PRE_EN_SPECIAL ] );
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+t( '英文原文進、英文原文出（字典沒有這句）：整份回應逐字不變', ystp_r_same( $out, $in ), ystp_r_diff( $out, $in ) );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE_EN_SITE, 1 => YSTP_R_PRE1_ZH, 2 => YSTP_R_PRE2_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
+t( '同一回應混合：英文原文原樣保留', $lines instanceof stdClass && YSTP_R_PRE_EN_SITE === $lines->{'0'}, ystp_r_compact_json( $lines ) );
+t( '同一回應混合：中文原文＋字典有譯文才翻', $lines instanceof stdClass && YSTP_R_PRE1_EN === $lines->{'1'}, ystp_r_compact_json( $lines ) );
+t( '同一回應混合：中文原文、字典沒有譯文：原樣保留', $lines instanceof stdClass && YSTP_R_PRE2_ZH === $lines->{'2'}, ystp_r_compact_json( $lines ) );
+
+$fake  = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out   = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE4_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
+t( '件數句是純文字：字典譯文的 &amp; 解回 &（前端以文字顯示）', $lines instanceof stdClass && YSTP_R_PRE4_EN === $lines->{'0'}, ystp_r_compact_json( $lines ) );
+
+// 其他物件照舊不進入
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$in   = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH ], [
+    'other_preorder' => [ 'surface' => 'mini_cart', 'lines' => (object) [ 0 => YSTP_R_PRE1_ZH ] ], // 子鍵同名、父鍵不同
+    'notice_object'  => (object) [ 'message' => '運費', 'title_html' => '<b>小計</b>' ],              // 物件內有白名單鍵名
+] );
+$in['meta']['mini_cart_preorder']['extra'] = (object) [ 0 => YSTP_R_PRE3_ZH ];                     // 父鍵同名、子鍵不同
+$in['data']['gift_line_issues']            = (object) [ 'a1b2' => '庫存不足' ];
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$want = $in;
+$want['meta']['mini_cart_preorder']['lines'] = (object) [ 0 => YSTP_R_PRE1_EN ];
+t( '其他物件不進入（同名子鍵在別的父鍵下、同父鍵的其他子鍵、物件內的 message／*_html、gift_line_issues）', ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+t( '其他物件原樣保留（同一個實例）', is_array( $out )
+    && $out['meta']['notice_object'] === $in['meta']['notice_object']
+    && $out['meta']['other_preorder']['lines'] === $in['meta']['other_preorder']['lines']
+    && $out['meta']['mini_cart_preorder']['extra'] === $in['meta']['mini_cart_preorder']['extra']
+    && $out['data']['gift_line_issues'] === $in['data']['gift_line_issues'] );
+
+$fake  = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$obj   = new YSTP_R_LinesObject();
+$in    = ystp_r_preorder_payload( $obj, [ 'promotion_hint' => [ 'met' => false, 'message' => '已達免運門檻' ] ] );
+$out   = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+t( 'lines 位置是非 stdClass 物件：不進入、原實例原樣；同一回應的其他白名單欄位照翻', is_array( $out )
+    && $obj === ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) && YSTP_R_PRE1_ZH === $obj->line
+    && 'You have unlocked free shipping' === ( $out['meta']['promotion_hint']['message'] ?? '' ) && 1 === $fake->calls, "calls={$fake->calls}" );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( ystp_r_preorder_payload( [ 5 => YSTP_R_PRE1_ZH, 2 => YSTP_R_PRE3_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
+t( 'lines 是陣列時：照樣只翻字串，仍是陣列、鍵與順序不變', is_array( $lines ) && [ 5 => YSTP_R_PRE1_EN, 2 => YSTP_R_PRE3_EN ] === $lines && [ 5, 2 ] === array_keys( $lines ), ystp_r_compact_json( $lines ) );
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$out  = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 4 => YSTP_R_PRE1_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+$seg_count = isset( $fake->inputs[0] ) ? substr_count( $fake->inputs[0], '<ystp-rest-seg ' ) : -1;
+t( '兩行同一句：只送一次、兩行都翻', 1 === $seg_count && '{"0":"' . YSTP_R_PRE1_EN . '","4":"' . YSTP_R_PRE1_EN . '"}' === ystp_r_compact_json( $out['meta']['mini_cart_preorder']['lines'] ?? null ), "segments={$seg_count}" );
+
+foreach ( [ 'throw' => 'translate_page() 丟例外', 'nonstring' => 'translate_page() 回 null' ] as $mode => $label ) {
+    $fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+    $fake->mode = $mode;
+    $in         = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE3_ZH ] );
+    $out        = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+    t( "{$label}：件數句維持原文、仍是物件、回應逐字不變", ystp_r_same( $out, $in ) && ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) instanceof stdClass, ystp_r_diff( $out, $in ) );
+}
+
+$fake       = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+$fake->mode = 'drop_markers_first';
+$out        = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE3_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+t( '合併翻譯拆不回：改逐句翻，件數句仍翻成英文、仍是物件', '{"0":"' . YSTP_R_PRE1_EN . '","3":"' . YSTP_R_PRE3_EN . '"}' === ystp_r_compact_json( $out['meta']['mini_cart_preorder']['lines'] ?? null ) && 3 === $fake->calls, "calls={$fake->calls}" );
+
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/cart' );
+$in   = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH ] );
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+t( '預設語言：件數句不動、不呼叫 TranslatePress', ystp_r_same( $out, $in ) && 0 === $fake->calls );
+
 /* ═════════════ 第二部分：真正的 TranslatePress ═════════════ */
 
 echo "\n== 第二部分：真正的 TranslatePress translate_page() ==\n";
@@ -916,6 +1066,28 @@ if ( ! $ystp_r_has_tp ) {
     $after_dispatch = apply_filters( 'rest_post_dispatch', $html );
     t( '對照：在 rest_post_dispatch 內呼叫 translate_page()，TranslatePress 不翻（所以必須掛 rest_pre_echo_response）',
         false === strpos( (string) $after_dispatch, 'Order summary' ) && false !== strpos( (string) $after_dispatch, '訂單摘要' ), (string) $after_dispatch );
+
+    // 迷你購物車重畫：meta.mini_cart_preorder.lines（物件）
+    $query = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+    $in    = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE_EN_SITE, 5 => YSTP_R_PRE2_ZH, 7 => YSTP_R_PRE_EN_SPECIAL, 9 => YSTP_R_PRE4_ZH ] );
+    $out   = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', [ 'navigation_surface' => 'mini_cart' ] );
+    $lines = is_array( $out ) ? ( $out['meta']['mini_cart_preorder']['lines'] ?? null ) : null;
+    t( '真正的 TranslatePress：lines 仍是物件，鍵與順序不變（0、3、5、7、9）',
+        $lines instanceof stdClass && [ '0', '3', '5', '7', '9' ] === array_map( 'strval', array_keys( get_object_vars( $lines ) ) ), ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：字典譯文的 &amp; 解回 &', $lines instanceof stdClass && YSTP_R_PRE4_EN === $lines->{'9'}, ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：中文件數句＋字典有譯文才翻', $lines instanceof stdClass && YSTP_R_PRE1_EN === $lines->{'0'}, ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：英文原文進、英文原文出（字典沒有這句）', $lines instanceof stdClass && YSTP_R_PRE_EN_SITE === $lines->{'3'}, ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：英文原文含撇號與 &：逐字原樣', $lines instanceof stdClass && YSTP_R_PRE_EN_SPECIAL === $lines->{'7'}, ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：中文件數句、字典沒有譯文：原樣保留', $lines instanceof stdClass && YSTP_R_PRE2_ZH === $lines->{'5'}, ystp_r_compact_json( $lines ) );
+    t( '真正的 TranslatePress：件數句都有送去查字典、字典只查一次',
+        1 === $query->lookups && in_array( YSTP_R_PRE1_ZH, $query->looked_up, true ) && in_array( YSTP_R_PRE_EN_SITE, $query->looked_up, true ) && in_array( YSTP_R_PRE2_ZH, $query->looked_up, true ),
+        "lookups={$query->lookups}\n" . ystp_r_compact_json( $query->looked_up ) );
+    t( '真正的 TranslatePress：沒有殘留分段標記', false === strpos( ystp_r_compact_json( $out ), 'ystp-rest-seg' ) );
+
+    $query = $ystp_r_real( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
+    $in    = ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE_EN_SITE, 3 => YSTP_R_PRE_EN_SPECIAL ] );
+    $out   = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', [ 'navigation_surface' => 'mini_cart' ] );
+    t( '真正的 TranslatePress：件數句全是英文原文：整份回應逐字不變', ystp_r_same( $out, $in ), ystp_r_diff( $out, $in ) );
 
     $query = $ystp_r_real( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/review' );
     $review = ystp_r_review_payload();

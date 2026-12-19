@@ -7,7 +7,7 @@
 ### 修正
 - **YS CART 購物車與結帳的 REST 回應在非預設語言沒有翻譯**：TranslatePress 處理頁面輸出時遇到 REST 內容只移除標記、不翻譯，只在 `rest_pre_echo_response` 依內建路由規則翻譯，規則不含 `ys-ecommerce-headless/v1`。結帳頁選運送方式、套用優惠券、使用購物金時重新取得的訂單摘要 HTML 與付款提示因此是原文。現於 `rest_pre_echo_response` 把以下回應交給 TranslatePress 翻譯：
   - 路由：`ys-ecommerce-headless/v1` 命名空間下第一段為 `cart`、`checkout` 的路由（如 `checkout/review`、`checkout/ui`、`cart`、`cart/ui`）。同命名空間的 `admin`、`account` 等路由與其他命名空間不處理。
-  - 欄位（依鍵名，含 `data`、`meta` 與頂層）：HTML 片段 `html`、`*_html`、`addon_offers`；文字 `message`、`*_message`、`*_notice`、`*_sentence`；字句清單 `cart_notices`；字句對照表 `texts`。其他欄位（金額、ID、網址、nonce、代碼、商品名、選項、顧客資料等）不處理；`form_data`、`assets` 整段不處理。HTML 片段內的文字（包含片段裡的商品名、選項、已存收件人資料）比照一般頁面交給 TranslatePress。
+  - 欄位（依鍵名，含 `data`、`meta` 與頂層）：HTML 片段 `html`、`*_html`、`addon_offers`；文字 `message`、`*_message`、`*_notice`、`*_sentence`；字句清單 `cart_notices`；字句對照表 `texts`。其他欄位（金額、ID、網址、nonce、代碼、商品名、選項、顧客資料等）不處理；`form_data`、`assets` 整段不處理。HTML 片段內的文字（包含片段裡的商品名、選項、已存收件人資料）比照一般頁面交給 TranslatePress。物件只處理迷你購物車重畫時的預購件數句 `mini_cart_preorder.lines`（鍵為購物車行）：只翻其中的字句，仍輸出同鍵、同順序的物件；其他物件不處理。
   - 語言：TranslatePress 依網址前綴（如 `/en/wp-json/...`）決定的語言；網址沒有語言前綴時，請求帶的 `trp-form-language`（TranslatePress 在非預設語言頁表單加上的語言參數）對應到已發佈的非預設語言才翻譯。網址帶語言前綴時（包含開啟「預設語言也加子目錄」時的預設語言前綴，如 `/zh/wp-json/...`）以網址為準，不看 `trp-form-language`；取不到 TranslatePress 的網址判斷時也不看。
   - 預設語言、TranslatePress 不可用時回應不變；翻譯出錯時該回應或該字串維持原文，不中斷請求。
   - 同一回應的字串去重後合併，只呼叫一次 TranslatePress 翻譯；合併結果無法拆回時改為逐字串翻譯。

@@ -11,6 +11,8 @@
  * 交給 TranslatePress 翻譯：
  * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout 的路由
  * - 只翻白名單欄位（依鍵名，見 KIND_* 常數）；金額、ID、網址、nonce、代碼等其他欄位一律不碰
+ * - 物件只進入 mini_cart_preorder.lines（迷你購物車重畫時的預購件數句，購物車行 key => 句子），
+ *   只翻其中的字串值，仍輸出同鍵、同順序的物件；其他物件原樣保留
  * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有語言前綴時，才看請求帶的 trp-form-language
  *   （TranslatePress 在非預設語言頁的表單自動加上的語言參數）
  * - 預設語言、TranslatePress 不可用、濾器關閉時完全不動
@@ -56,6 +58,12 @@ class YSTPAddonsRestTranslation {
 
     /** 每個元素都是一句話的清單（cart_notices），或每個值都是一句話的對照表（texts） */
     private const TEXT_LIST_KEYS = [ 'cart_notices', 'texts' ];
+
+    /**
+     * 句子對照表的位置：父鍵 => 子鍵。值是物件（輸出成 JSON {}）或陣列，其中直接的字串值都是一句話，
+     * 例：meta.mini_cart_preorder.lines＝{ 購物車行 key: 預購件數句 }。物件只有這些位置會進入。
+     */
+    private const TEXT_MAP_PATHS = [ 'mini_cart_preorder' => [ 'lines' ] ];
 
     /** 整段不進入的子樹：金流表單欄位、資源網址 */
     private const SKIP_KEYS = [ 'form_data', 'assets' ];
@@ -241,15 +249,17 @@ class YSTPAddonsRestTranslation {
     /**
      * 走訪回應，對每個白名單字串呼叫 $visit( 原字串, 種類 ) 並以回傳值取代
      *
-     * 只走陣列；物件（例如輸出成 JSON {} 的 stdClass）原樣保留。
+     * 只走陣列；物件（例如輸出成 JSON {} 的 stdClass）原樣保留，只有 TEXT_MAP_PATHS 位置的 stdClass
+     * 會進入（見 walk_text_object()）。
      *
-     * @param array<mixed>  $node
-     * @param callable      $visit     function( string $value, string $kind ): string
-     * @param int           $depth
-     * @param string|null   $list_kind 清單／對照表內的直接字串一律視為這個種類
+     * @param array<mixed>     $node
+     * @param callable         $visit     function( string $value, string $kind ): string
+     * @param int              $depth
+     * @param string|null      $list_kind 清單／對照表內的直接字串一律視為這個種類
+     * @param int|string|null  $node_key  這個節點在上一層的鍵
      * @return array<mixed>
      */
-    private function walk( array $node, callable $visit, int $depth = 0, ?string $list_kind = null ): array {
+    private function walk( array $node, callable $visit, int $depth = 0, ?string $list_kind = null, $node_key = null ): array {
         if ( $depth > self::MAX_DEPTH ) {
             return $node;
         }
@@ -264,12 +274,45 @@ class YSTPAddonsRestTranslation {
                 }
                 continue;
             }
+            $text_map = self::is_text_map( $node_key, $key );
             if ( is_array( $value ) ) {
-                $child_kind   = ( is_string( $key ) && in_array( $key, self::TEXT_LIST_KEYS, true ) ) ? self::KIND_TEXT : null;
-                $node[ $key ] = $this->walk( $value, $visit, $depth + 1, $child_kind );
+                $child_kind   = ( $text_map || ( is_string( $key ) && in_array( $key, self::TEXT_LIST_KEYS, true ) ) ) ? self::KIND_TEXT : null;
+                $node[ $key ] = $this->walk( $value, $visit, $depth + 1, $child_kind, $key );
+                continue;
+            }
+            if ( $text_map && is_object( $value ) && \stdClass::class === get_class( $value ) ) {
+                $node[ $key ] = self::walk_text_object( $value, $visit );
             }
         }
         return $node;
+    }
+
+    /**
+     * $parent_key 底下的 $key 是否為句子對照表（TEXT_MAP_PATHS）
+     *
+     * @param int|string|null $parent_key
+     * @param int|string      $key
+     */
+    private static function is_text_map( $parent_key, $key ): bool {
+        return is_string( $parent_key ) && is_string( $key )
+            && in_array( $key, self::TEXT_MAP_PATHS[ $parent_key ] ?? [], true );
+    }
+
+    /**
+     * 走訪物件形式的句子對照表：直接的字串值視為純文字交給 $visit，其他值原樣保留
+     *
+     * 回傳複本：鍵、順序與型別（stdClass，輸出成 JSON {}）不變；原物件不被改寫，出錯時回傳的原回應仍是原文。
+     *
+     * @param callable $visit function( string $value, string $kind ): string
+     */
+    private static function walk_text_object( \stdClass $object, callable $visit ): \stdClass {
+        $copy = clone $object;
+        foreach ( get_object_vars( $object ) as $key => $value ) {
+            if ( is_string( $value ) && self::translatable( $value ) ) {
+                $copy->{(string) $key} = $visit( $value, self::KIND_TEXT );
+            }
+        }
+        return $copy;
     }
 
     /**
