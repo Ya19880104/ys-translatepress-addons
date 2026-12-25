@@ -201,6 +201,7 @@
 .ystp-btn-primary { background: var(--ystp-accent); border-color: var(--ystp-accent); color: #fff; }
 .ystp-btn-primary:hover { background: var(--ystp-accent-d); border-color: var(--ystp-accent-d); color: #fff; }
 .ystp-btn-primary:disabled { opacity: .6; cursor: default; }
+.ystp-btn[hidden] { display: none; }
 
 /* ── Language list ──────────────────── */
 .ystp-langlist { margin: 0; list-style: none; }
@@ -209,6 +210,19 @@
 .ystp-langlist-name { font-weight: 600; color: var(--ystp-navy); }
 .ystp-langlist code { background: #eef2f5; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
 .ystp-tag { background: var(--ystp-navy); color: #fff; font-size: 11px; padding: 2px 9px; border-radius: 10px; }
+
+/* ── 並排選項 ───────────────────────── */
+.ystp-options { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 760px; margin: 0 0 16px; padding: 0; border: 0; }
+@media (max-width: 782px) { .ystp-options { grid-template-columns: 1fr; } }
+.ystp-option {
+    display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: start; align-content: start;
+    padding: 12px 14px; border: 1px solid var(--ystp-border); border-radius: var(--ystp-radius); background: #fff; cursor: pointer;
+}
+.ystp-option input[type="radio"] { margin: 3px 0 0; }
+.ystp-option:has(input:checked) { border-color: var(--ystp-accent-d); background: var(--ystp-accent-l); }
+.ystp-option:focus-within { outline: 2px solid var(--ystp-accent-d); outline-offset: 1px; }
+.ystp-option-title { font-weight: 600; color: var(--ystp-navy); }
+.ystp-option-desc { grid-column: 2; font-size: 12.5px; color: var(--ystp-muted); line-height: 1.6; }
 
 /* ── Form ───────────────────────────── */
 .ystp-field { margin-bottom: 18px; max-width: 420px; }
@@ -264,6 +278,23 @@
 .ystp-cr-hide-langs { display: inline-flex; flex-wrap: wrap; gap: 6px 14px; }
 .ystp-cr-type .ystp-cr-hide-lang { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 400; color: var(--ystp-navy); margin: 0; }
 .ystp-cr-type-row select { width: auto; min-width: 220px; max-width: 320px; }
+
+/* ── 清理翻譯資料：結果清單 ─────────── */
+.ystp-cleanup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.ystp-cleanup-foot .ystp-field-desc, .ystp-cleanup-pages .ystp-field-desc { margin: 0; }
+.ystp-cleanup-scroll { margin-top: 16px; max-height: 520px; overflow: auto; border: 1px solid var(--ystp-border); border-radius: 8px; }
+.ystp-cleanup-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; line-height: 1.6; }
+.ystp-cleanup-table th, .ystp-cleanup-table td { padding: 9px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--ystp-border); overflow-wrap: anywhere; }
+.ystp-cleanup-table th { position: sticky; top: 0; z-index: 1; background: var(--ystp-bg); color: var(--ystp-navy); font-weight: 600; }
+.ystp-cleanup-table tbody tr:last-child td { border-bottom: 0; }
+.ystp-cleanup-table th:first-child, .ystp-cleanup-table td:first-child { width: 20px; }
+.ystp-cleanup-table th:nth-child(2), .ystp-cleanup-table th:nth-child(3) { width: 34%; }
+.ystp-cleanup-table input[type="checkbox"] { margin: 2px 0 0; }
+.ystp-cleanup-lang { margin-right: 8px; color: var(--ystp-muted); font-size: 12px; }
+.ystp-cleanup-table .is-none { color: var(--ystp-muted); }
+.ystp-cleanup-pages { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+.ystp-cleanup-pages[hidden] { display: none; }
+.ystp-btn:disabled { opacity: .6; cursor: default; }
 
 /* ── Toast ──────────────────────────── */
 .ystp-toast {

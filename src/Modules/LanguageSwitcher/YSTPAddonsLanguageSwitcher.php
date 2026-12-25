@@ -35,6 +35,7 @@ class YSTPAddonsLanguageSwitcher implements YSTPAddonsModuleInterface {
 
         if ( ! is_admin() ) {
             add_action( 'wp_enqueue_scripts', [ $this, 'enqueue' ] );
+            ( new YSTPAddonsNativeSwitcherAssets() )->boot();
             if ( (int) YSTPAddonsSettingsRepo::get( 'switcher_floating_enabled', 0 ) ) {
                 add_action( 'wp_footer', [ $this, 'render_floating_auto' ] );
                 // 啟用我們的浮動切換器時，抑制 TranslatePress 內建的浮動器，避免重複

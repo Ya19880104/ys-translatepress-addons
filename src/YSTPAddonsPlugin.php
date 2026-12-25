@@ -49,8 +49,26 @@ class YSTPAddonsPlugin {
         // TranslatePress 後台介面精簡（前後台共用：翻譯編輯器為前台模式）
         ( new \YangSheep\TPAddons\Support\YSTPAddonsTPCleanup() )->boot();
 
-        // YS CART 購物車／結帳 REST 回應交給 TranslatePress 翻譯（非預設語言才作用）
+        // YS CART 商店 REST 回應交給 TranslatePress 翻譯（非預設語言才作用）
         ( new \YangSheep\TPAddons\Support\YSTPAddonsRestTranslation() )->boot();
+
+        // YS CART 英文顧客信裡的商品名、付款與運送方式名稱，查 TranslatePress 字串表的譯文
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsEmailStoreText() )->boot();
+
+        // YS CART 前台字句的內建英文（英文頁、預設語言是中文時才作用）
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsBuiltinTranslation() )->boot();
+
+        // 顧客的姓名、電話、Email、地址、訂單編號不存進 TranslatePress 的字串表
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsPersonalData() )->boot();
+
+        // 寄給店家的信維持網站的預設語言（英文頁下單時，TranslatePress 會把新訂單通知翻成英文）
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsStoreMail() )->boot();
+
+        // YS CART 商品搜尋加上店家填的譯名（英文頁用英文商品名找得到）
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsProductSearch() )->boot();
+
+        // YS CART 結構化資料裡的商品名與說明，用店家的譯文
+        ( new \YangSheep\TPAddons\Support\YSTPAddonsSchemaText() )->boot();
 
         if ( is_admin() ) {
             new YSTPAddonsAdmin();

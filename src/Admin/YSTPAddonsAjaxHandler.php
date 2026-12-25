@@ -4,6 +4,7 @@
  *
  * - ys_tp_save_settings  ：通用設定儲存（存自訂資料表）
  * - ys_tp_toggle_module  ：啟用／停用功能模組
+ * - ys_tp_cleanup        ：清理翻譯資料（檢查列出每一筆、清除勾選的）
  *
  * @package YangSheep\TPAddons\Admin
  * @since   0.1.0
@@ -15,6 +16,8 @@ use YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo;
 use YangSheep\TPAddons\Support\YSTPAddonsModules;
 use YangSheep\TPAddons\Support\YSTPAddonsMigration;
 use YangSheep\TPAddons\Support\YSTPAddonsCompat;
+use YangSheep\TPAddons\Support\YSTPAddonsImportedGettextCleaner;
+use YangSheep\TPAddons\Support\YSTPAddonsPersonalDataCleaner;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -24,6 +27,7 @@ class YSTPAddonsAjaxHandler {
         add_action( 'wp_ajax_ys_tp_save_settings', [ $this, 'save_settings' ] );
         add_action( 'wp_ajax_ys_tp_toggle_module', [ $this, 'toggle_module' ] );
         add_action( 'wp_ajax_ys_tp_migrate', [ $this, 'migrate' ] );
+        add_action( 'wp_ajax_ys_tp_cleanup', [ $this, 'cleanup' ] );
     }
 
     /**
@@ -132,6 +136,42 @@ class YSTPAddonsAjaxHandler {
             'enabled' => $enabled,
             'page'    => (string) ( $meta['page'] ?? '' ),
         ] );
+    }
+
+    /**
+     * 清理翻譯資料（AJAX）
+     *
+     * kind＝要清理的項目。送 cursor 時往下檢查一段，回傳這一段找到的每一筆與接下去的位置；送 texts（JSON 陣列）時清除這些原文。
+     */
+    public function cleanup(): void {
+        $this->guard();
+
+        $kind = isset( $_POST['kind'] ) ? sanitize_key( wp_unslash( $_POST['kind'] ) ) : '';
+        if ( 'personal' === $kind ) {
+            $cleaner = new YSTPAddonsPersonalDataCleaner();
+        } elseif ( 'imported' === $kind ) {
+            $cleaner = new YSTPAddonsImportedGettextCleaner();
+        } else {
+            wp_send_json_error( [ 'message' => __( '沒有這個項目', 'ys-translatepress-addons' ) ] );
+        }
+
+        if ( isset( $_POST['texts'] ) ) {
+            // 原文要一字不差才對得上資料表，不做清理；只拿來比對，不會輸出
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+            $texts = json_decode( (string) wp_unslash( $_POST['texts'] ), true );
+            wp_send_json_success( [ 'removed' => $cleaner->remove( is_array( $texts ) ? array_values( array_filter( $texts, 'is_string' ) ) : [] ) ] );
+        }
+
+        try {
+            $result = $cleaner->scan( isset( $_POST['cursor'] ) ? sanitize_text_field( wp_unslash( $_POST['cursor'] ) ) : '' );
+        } catch ( \RuntimeException $e ) {
+            $result = null;
+            $error  = $e->getMessage();
+        }
+        if ( null === $result ) {
+            wp_send_json_error( [ 'message' => $error ] );
+        }
+        wp_send_json_success( $result );
     }
 
     /**

@@ -64,13 +64,24 @@ $stats = YSTPAddonsTranslationService::stats();
         <div class="ystp-panel">
             <div class="ystp-panel-head"><span class="dashicons dashicons-database-import"></span> 匯入翻譯</div>
             <div class="ystp-panel-body">
-                <p><?php esc_html_e( '上傳先前匯出的 JSON 檔，依「原文」比對寫回翻譯。', 'ys-translatepress-addons' ); ?></p>
+                <p><?php esc_html_e( '上傳匯出的 JSON 檔，依原文寫回譯文。選好檔案後會先算出各影響幾句。', 'ys-translatepress-addons' ); ?></p>
                 <input type="file" id="ys-tp-io-file" accept="application/json,.json" style="margin:6px 0 14px;display:block;" />
+                <div class="ystp-options" role="radiogroup" aria-label="<?php esc_attr_e( '已經有譯文的句子', 'ys-translatepress-addons' ); ?>">
+                    <label class="ystp-option">
+                        <input type="radio" name="ys-tp-io-mode" value="keep" checked />
+                        <span class="ystp-option-title"><?php esc_html_e( '保留現有譯文', 'ys-translatepress-addons' ); ?></span>
+                        <span class="ystp-option-desc" id="ys-tp-io-keep"><?php esc_html_e( '只補還沒翻的句子。', 'ys-translatepress-addons' ); ?></span>
+                    </label>
+                    <label class="ystp-option">
+                        <input type="radio" name="ys-tp-io-mode" value="override" />
+                        <span class="ystp-option-title"><?php esc_html_e( '用檔案的譯文覆蓋', 'ys-translatepress-addons' ); ?></span>
+                        <span class="ystp-option-desc" id="ys-tp-io-override"><?php esc_html_e( '已經有譯文的也換成檔案裡的。', 'ys-translatepress-addons' ); ?></span>
+                    </label>
+                </div>
                 <button type="button" class="ystp-btn ystp-btn-primary" id="ys-tp-io-import">
                     <span class="dashicons dashicons-upload"></span> 匯入
                 </button>
                 <span id="ys-tp-io-result" style="display:block;margin-top:12px;font-size:13px;"></span>
-                <p class="ystp-field-desc" style="margin-top:8px;"><?php esc_html_e( '注意：匯入會覆寫相同原文的現有翻譯。', 'ys-translatepress-addons' ); ?></p>
             </div>
         </div>
     </div>

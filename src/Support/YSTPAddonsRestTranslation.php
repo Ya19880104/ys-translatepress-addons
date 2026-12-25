@@ -7,14 +7,20 @@
  * 濾器內才翻，而它內建的路由規則不含 YS CART 的命名空間。結帳頁選物流、套優惠券、用購物金時
  * 會重新取得訂單摘要 HTML，英文頁的摘要因此又變回原文。
  *
- * 本類別在 rest_pre_echo_response 把 YS CART 購物車／結帳路由回應裡，給顧客看的 HTML 片段與訊息
+ * 本類別在 rest_pre_echo_response 把 YS CART 商店路由回應裡，給顧客看的 HTML 片段與訊息
  * 交給 TranslatePress 翻譯：
- * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout 的路由
+ * - 只處理 ys-ecommerce-headless/v1 命名空間下第一段為 cart、checkout、auth、account、orders、stores、catalog 的路由
+ *   （後五種自 0.18.6 起；多認的欄位見 GROUP_TEXT_KEYS、GROUP_NAME_PATHS、GROUP_TEXT_PATHS；購物車路由不套用，結帳只多付款說明與分期選項）
  * - 只翻白名單欄位（依鍵名，見 KIND_* 常數）；金額、ID、網址、nonce、代碼等其他欄位一律不碰
  * - 名稱欄位（迷你購物車重畫時顯示的商品名、規格名稱、溫層名稱，與購物車頁重畫折扣列的折扣名稱）只認從回應最外層
  *   算起的完整路徑，見 NAME_PATHS。YS CART 模板以 esc_html() 輸出這些名稱，TranslatePress 首次渲染時以頁面上的寫法
  *   查字串表；送翻前比照轉換，查到的就是首次渲染同一筆譯文。沒有譯文時回原值，一個字元都不改
- * - 迷你購物車重畫組合購列的小字（combo_note）也只認完整路徑，當純文字欄位翻，見 TEXT_PATHS
+ * - 迷你購物車重畫組合購列的標頭與小字（combo_head、combo_note、combo_limit_note）也只認完整路徑，當純文字欄位翻，見 TEXT_PATHS
+ * - 購物車行的選項列（option_lines，例「大杯：原味 ×2」）不交給 TranslatePress，由 YSTPAddonsBuiltinTranslation::option_lines()
+ *   比對，與頁面上同一列的字相同，見 OPTION_PATHS；沒有內建譯文的語言照舊不動
+ * - SDK 結帳回應的購物車行（data.cart.items）的商品名、規格名稱、組合小字比照購物車行處理
+ * - YS CART 3.0.6 起以 __() 輸出的字句：TranslatePress 查字串表時先用 Gettext 字串（網域 ys-cart）的譯文，
+ *   見 gettext_injector()；YS CART 3.0.5.x 維持查一般字串
  * - 物件只進入 meta.mini_cart_preorder.lines（迷你購物車重畫時的預購件數句，購物車行 key => 句子；
  *   從回應最外層算起的完整路徑），只翻其中的字串值，仍輸出同鍵、同順序的物件；其他物件原樣保留
  * - 語言：TranslatePress 依網址前綴決定的語言；網址沒有語言前綴時，才看請求帶的 trp-form-language
@@ -40,7 +46,7 @@ class YSTPAddonsRestTranslation {
     public const LANGUAGE_PARAM = 'trp-form-language';
 
     /** 預設處理的路由第一段 */
-    private const DEFAULT_ROUTE_GROUPS = [ 'cart', 'checkout' ];
+    private const DEFAULT_ROUTE_GROUPS = [ 'cart', 'checkout', 'auth', 'account', 'orders', 'stores', 'catalog' ];
 
     /** 欄位種類：HTML 片段（譯文原樣使用） */
     private const KIND_HTML = 'html';
@@ -51,28 +57,117 @@ class YSTPAddonsRestTranslation {
     /** 欄位種類：名稱（前端以文字顯示；送翻前轉成頁面上的寫法，譯文解回 HTML 實體） */
     private const KIND_NAME = 'name';
 
+    /** 欄位種類：選項列（裡面可能有顧客自己填的內容；只查，不送翻） */
+    private const KIND_OPTION = 'option';
+
     /**
      * 名稱欄位的完整路徑（從回應最外層算起的鍵；null＝任一鍵）
      *
      * 購物車快照（GET /cart 與購物車寫入路由的 data）裡，迷你購物車重畫用到的商品名 items.*.title、
      * 規格名稱 items.*.variant_label、溫層分頁的溫層名稱 partitions.*.title，以及購物車頁重畫折扣列時
-     * 讀的折扣明細名稱 totals.breakdown.*.title（活動名、會員等級折扣、「優惠券：代碼」）。其他位置的 title、name 不算。
+     * 讀的折扣明細名稱 totals.breakdown.*.title（活動名、會員等級折扣、「優惠券：代碼」）。
+     * 0.18.5：SDK 結帳（POST /checkout/bootstrap）回應的購物車行在 data.cart.items，結帳頁品項表讀同樣的
+     * title、variant_label，比照購物車行處理。其他位置的 title、name 不算（data.cart 的 partitions、totals 也不算）。
      */
     private const NAME_PATHS = [
         [ 'data', 'items', null, 'title' ],
         [ 'data', 'items', null, 'variant_label' ],
         [ 'data', 'partitions', null, 'title' ],
         [ 'data', 'totals', 'breakdown', null, 'title' ],
+        [ 'data', 'cart', 'items', null, 'title' ],
+        [ 'data', 'cart', 'items', null, 'variant_label' ],
     ];
 
     /**
      * 只認完整路徑的純文字欄位（從回應最外層算起的鍵；null＝任一鍵）
      *
-     * 迷你購物車重畫組合購列時顯示的小字 items.*.combo_note（例：套組內、連動配件）。
-     * 其他位置的 combo_note 不算；同一行的 option_lines（顧客填的選項值）不翻。
+     * 迷你購物車重畫組合購列時顯示的小字 items.*.combo_note（例：套組內、連動配件）；SDK 結帳回應的
+     * 購物車行 cart.items.*.combo_note 是同一個欄位。其他位置的 combo_note 不算。
+     * 0.18.6：同一列的套組標頭 combo_head（例：【套組】花語三件組 × 1 組）、不能用折扣與優惠券的小字 combo_limit_note；
+     * 折扣列下面的同一句小字 combo_notes（組鍵 => 句子）在購物車與結帳啟動資料的 totals、結帳試算的 data。
      */
     private const TEXT_PATHS = [
         [ 'data', 'items', null, 'combo_note' ],
+        [ 'data', 'items', null, 'combo_head' ],
+        [ 'data', 'items', null, 'combo_limit_note' ],
+        [ 'data', 'cart', 'items', null, 'combo_note' ],
+        [ 'data', 'cart', 'items', null, 'combo_head' ],
+        [ 'data', 'cart', 'items', null, 'combo_limit_note' ],
+        [ 'data', 'totals', 'combo_notes', null ],
+        [ 'data', 'combo_notes', null ],
+    ];
+
+    /** 選項列清單的完整路徑（寫法同 TEXT_PATHS）；其他位置的 option_lines 不算 */
+    private const OPTION_PATHS = [
+        [ 'data', 'items', null, 'option_lines' ],
+        [ 'data', 'cart', 'items', null, 'option_lines' ],
+    ];
+
+    /** 會員中心、訂單路由另外認的純文字欄位（路由第一段 => 鍵名）：訂單狀態、付款方式名稱、運費那一行 */
+    private const GROUP_TEXT_KEYS = [
+        'account' => [ 'status_display' ],
+        'orders'  => [ 'status_display', 'status_label', 'payment_method_title', 'shipping_display' ],
+    ];
+
+    /**
+     * 會員中心、訂單查詢、型錄路由的名稱欄位（路由第一段 => 完整路徑，寫法同 NAME_PATHS）
+     *
+     * 會員中心：更改收件資料視窗裡，目前的物流方式與可以改選的物流方式。
+     * 訂單查詢：活動折扣列（活動名稱、「套組優惠：名稱」）、預購列的商品名與規格。
+     * 型錄：搜尋結果與商品列表的商品名、規格彈窗的商品名、分類與品牌名稱。
+     * 貨號、網址代稱、規格選項（前台用來比對的鍵）、熱門關鍵字（點下去就拿來搜尋的字）不翻。
+     */
+    private const GROUP_NAME_PATHS = [
+        'account' => [
+            [ 'data', 'shipping_method_label' ],
+            [ 'data', 'methods', null, 'title' ],
+        ],
+        'orders'  => [
+            [ 'data', 'discount_rows_display', null, 'label' ],
+            [ 'data', 'preorder_display', null, 'title' ],
+            [ 'data', 'preorder_display', null, 'variant_label' ],
+        ],
+        'catalog' => [
+            [ 'data', null, 'title' ],
+            [ 'data', 'categories', null, 'name' ],
+            [ 'data', 'brands', null, 'name' ],
+            [ 'meta', 'category', 'name' ],
+        ],
+    ];
+
+    /**
+     * 只在某一種路由認的純文字欄位（路由第一段 => 完整路徑，寫法同 TEXT_PATHS）
+     *
+     * 會員中心：取消訂閱沒有做完時接在訊息後面的說明、恢復訂閱時內容變了重新顯示的每一行。
+     * 結帳：回到結帳頁時，已成立那張訂單的付款說明；結帳設定裡的分期選項。
+     * 訂單查詢：已取消的訂單店家還在核對款項時的付款狀態、會員折扣與優惠券折扣的名稱。
+     */
+    private const GROUP_TEXT_PATHS = [
+        'account'  => [
+            [ 'data', 'step', 'hints', null ],
+            [ 'data', 'lines', null ],
+        ],
+        'checkout' => [
+            [ 'data', 'payment', 'note' ],
+            [ 'data', 'config', 'ysEcCheckout', 'installment_options', null, 'label' ],
+            [ 'data', 'config', 'ysEcCheckout', 'shopline_installment_options', null, 'label' ],
+        ],
+        'orders'   => [
+            [ 'data', 'payment_note' ],
+            [ 'data', 'coupon_discount_display', 'label' ],
+            [ 'data', 'tier_discount_display', 'label' ],
+            [ 'data', 'preorder_display', null, 'text' ],
+            [ 'data', 'preorder_display', null, 'note' ],
+        ],
+        'catalog'  => [
+            [ 'data', null, 'price' ],
+            [ 'data', null, 'preorder_note' ],
+            [ 'data', null, 'tags', null, 'label' ],
+            [ 'data', 'sections', null, 'title' ],
+            [ 'data', 'sections', null, 'all_label' ],
+            [ 'data', 'sections', null, 'options', null, 'label' ],
+            [ 'data', 'orderby', null, 'label' ],
+        ],
     ];
 
     /** HTML 片段欄位：鍵名完全相符，另含所有以 _html 結尾的鍵 */
@@ -87,8 +182,8 @@ class YSTPAddonsRestTranslation {
     /** 純文字欄位的鍵名結尾 */
     private const TEXT_SUFFIXES = [ '_message', '_notice', '_sentence' ];
 
-    /** 每個元素都是一句話的清單（cart_notices），或每個值都是一句話的對照表（texts） */
-    private const TEXT_LIST_KEYS = [ 'cart_notices', 'texts' ];
+    /** 每個元素都是一句話的清單（cart_notices），或每個值都是一句話的對照表（texts；errors＝欄位 => 錯誤說明） */
+    private const TEXT_LIST_KEYS = [ 'cart_notices', 'texts', 'errors' ];
 
     /**
      * 句子對照表的完整路徑（從回應最外層算起的鍵）。值是物件（輸出成 JSON {}）或陣列，其中直接的字串值都是一句話，
@@ -107,6 +202,38 @@ class YSTPAddonsRestTranslation {
     private const SEGMENT_TAG  = 'ystp-rest-seg';
     private const SEGMENT_ATTR = 'data-ystp-seg';
 
+    /** YS CART 的 gettext 網域 */
+    private const GETTEXT_DOMAIN = 'ys-cart';
+
+    /** 從這個 YS CART 版本起，REST 回應的字句改以 __() 輸出、由 Gettext 字串的譯文接手（較舊的版本維持查一般字串） */
+    private const GETTEXT_MIN_CORE = '3.0.6';
+
+    /** TranslatePress 的狀態：機器翻譯、人工核可（取不到元件常數時用） */
+    private const STATUS_MACHINE = 1;
+    private const STATUS_HUMAN   = 2;
+
+    /** sprintf 佔位符（與 TranslatePress is_sprintf_compatible() 相同的寫法） */
+    private const PLACEHOLDER = '/%(?:\d+\$)?[-+0 #]*(?:\'.)?\d*(?:\.\d+)?[bcdeEfFgGhHosuxX%]/';
+
+    /**
+     * @var array<string, array{exact: array<string, string>, templates: list<array{regex: string, translated: string, literal: int, args: list<int>}>, status: int}|null>
+     *      語言 => 這個請求載入的 YS CART Gettext 譯文（null＝不可用）
+     */
+    private array $gettext = [];
+
+    /** 正在處理的路由第一段（決定多認哪些欄位） */
+    private string $group = '';
+
+    /** 正在翻譯 YS CART 的 REST 回應 */
+    private static bool $translating = false;
+
+    /**
+     * 是否正在翻譯 YS CART 的 REST 回應（這時送翻的字都是 YS CART 輸出的，不是整頁文字）
+     */
+    public static function is_translating(): bool {
+        return self::$translating;
+    }
+
     /**
      * 掛上濾器
      */
@@ -115,7 +242,7 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
-     * rest_pre_echo_response：翻譯 YS CART 購物車／結帳回應中的白名單欄位
+     * rest_pre_echo_response：翻譯 YS CART 商店回應中的白名單欄位
      *
      * TranslatePress 只在 current_filter() 為 rest_pre_echo_response 時翻譯 REST 內容，
      * 所以 translate_page() 必須直接在這個回呼裡呼叫，不可包在其他濾器裡。
@@ -134,9 +261,11 @@ class YSTPAddonsRestTranslation {
         }
 
         $route = (string) $request->get_route();
-        if ( ! $this->route_in_scope( $route ) || ! YSTPAddonsTP::is_available() ) {
+        $group = $this->route_group( $route );
+        if ( null === $group || ! YSTPAddonsTP::is_available() ) {
             return $result;
         }
+        $this->group = $group;
 
         $target = $this->target_language( $request );
         if ( null === $target ) {
@@ -153,11 +282,16 @@ class YSTPAddonsRestTranslation {
         try {
             // 以送出的寫法去重：同一個原值在名稱欄位與文字欄位的送法可能不同
             $strings = [];
-            $this->walk( $result, static function ( string $value, string $kind ) use ( &$strings ): string {
-                $strings[ self::prepare( $value, $kind ) ] = true;
+            $options = [];
+            $this->walk( $result, static function ( string $value, string $kind ) use ( &$strings, &$options ): string {
+                if ( self::KIND_OPTION === $kind ) {
+                    $options[ $value ] = true;
+                } else {
+                    $strings[ self::prepare( $value, $kind ) ] = true;
+                }
                 return $value;
             } );
-            if ( [] === $strings ) {
+            if ( [] === $strings && [] === $options ) {
                 return $result;
             }
 
@@ -171,9 +305,20 @@ class YSTPAddonsRestTranslation {
                 $overridden   = true;
             }
 
-            $map = $this->translate_strings( $render, array_map( 'strval', array_keys( $strings ) ) );
+            // YS CART 3.0.6 起以 __() 輸出的字句：TranslatePress 查字串表時先用 Gettext 字串的譯文（只在這次翻譯期間掛著）
+            $gettext = $this->gettext_injector( $target['language'] );
+            if ( null !== $gettext ) {
+                add_filter( 'trp_get_existing_translations', $gettext, 20, 4 );
+            }
 
-            return $this->walk( $result, static function ( string $value, string $kind ) use ( $map ): string {
+            self::$translating = true;
+            $map     = [] === $strings ? [] : $this->translate_strings( $render, array_map( 'strval', array_keys( $strings ) ) );
+            $options = [] === $options ? [] : YSTPAddonsBuiltinTranslation::option_lines( array_map( 'strval', array_keys( $options ) ), $target['language'] );
+
+            return $this->walk( $result, static function ( string $value, string $kind ) use ( $map, $options ): string {
+                if ( self::KIND_OPTION === $kind ) {
+                    return $options[ $value ] ?? $value;
+                }
                 $sent = self::prepare( $value, $kind );
                 return isset( $map[ $sent ] ) ? self::finish( $value, $sent, $map[ $sent ], $kind ) : $value;
             } );
@@ -181,36 +326,37 @@ class YSTPAddonsRestTranslation {
             // 翻譯出錯一律回原回應，不擋購物車與結帳
             return $result;
         } finally {
+            self::$translating = false;
             if ( $overridden ) {
                 $TRP_LANGUAGE = $previous;
+            }
+            if ( isset( $gettext ) && null !== $gettext ) {
+                remove_filter( 'trp_get_existing_translations', $gettext, 20 );
             }
         }
     }
 
     /**
-     * 路由是否在處理範圍：ys-ecommerce-headless/v1 且第一段在允許清單
+     * 處理範圍內的路由第一段：ys-ecommerce-headless/v1 且第一段在允許清單；不處理時回 null
      */
-    private function route_in_scope( string $route ): bool {
+    private function route_group( string $route ): ?string {
         $prefix = '/' . self::REST_NAMESPACE . '/';
         $route  = strtolower( $route );
         if ( 0 !== strpos( $route, $prefix ) ) {
-            return false;
+            return null;
         }
         $first = explode( '/', substr( $route, strlen( $prefix ) ), 2 )[0];
         if ( '' === $first ) {
-            return false;
+            return null;
         }
 
         $groups = apply_filters( 'ys_tp_rest_translation_route_groups', self::DEFAULT_ROUTE_GROUPS );
-        if ( ! is_array( $groups ) ) {
-            return false;
-        }
-        foreach ( $groups as $group ) {
+        foreach ( is_array( $groups ) ? $groups : [] as $group ) {
             if ( is_string( $group ) && strtolower( $group ) === $first ) {
-                return true;
+                return $first;
             }
         }
-        return false;
+        return null;
     }
 
     /**
@@ -302,7 +448,7 @@ class YSTPAddonsRestTranslation {
                 continue;
             }
             if ( is_string( $value ) ) {
-                $kind = self::path_kind( $path, $key ) ?? $list_kind ?? self::kind_of( $key );
+                $kind = $this->path_kind( $path, $key ) ?? $list_kind ?? $this->kind_of( $key );
                 if ( null !== $kind && self::translatable( $value ) ) {
                     $node[ $key ] = $visit( $value, $kind );
                 }
@@ -312,6 +458,7 @@ class YSTPAddonsRestTranslation {
             $text_map   = self::is_text_map( $child_path );
             if ( is_array( $value ) ) {
                 $child_kind   = ( $text_map || ( is_string( $key ) && in_array( $key, self::TEXT_LIST_KEYS, true ) ) ) ? self::KIND_TEXT : null;
+                $child_kind   = self::matches_any( $child_path, self::OPTION_PATHS ) ? self::KIND_OPTION : $child_kind;
                 $node[ $key ] = $this->walk( $value, $visit, $depth + 1, $child_kind, $child_path );
                 continue;
             }
@@ -332,17 +479,18 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
-     * 依完整路徑決定的種類：在 NAME_PATHS 是名稱、在 TEXT_PATHS 是純文字，都不在回 null（改依鍵名判斷）
+     * 依完整路徑決定的種類：在 NAME_PATHS（與這種路由的 GROUP_NAME_PATHS）是名稱、在 TEXT_PATHS（GROUP_TEXT_PATHS）是純文字，
+     * 都不在回 null（改依鍵名判斷）
      *
      * @param array<int|string> $path 從回應最外層到父節點的鍵
      * @param int|string        $key  字串自己的鍵
      */
-    private static function path_kind( array $path, $key ): ?string {
+    private function path_kind( array $path, $key ): ?string {
         $full = array_merge( $path, [ $key ] );
-        if ( self::matches_any( $full, self::NAME_PATHS ) ) {
+        if ( self::matches_any( $full, self::NAME_PATHS ) || self::matches_any( $full, self::GROUP_NAME_PATHS[ $this->group ] ?? [] ) ) {
             return self::KIND_NAME;
         }
-        if ( self::matches_any( $full, self::TEXT_PATHS ) ) {
+        if ( self::matches_any( $full, self::TEXT_PATHS ) || self::matches_any( $full, self::GROUP_TEXT_PATHS[ $this->group ] ?? [] ) ) {
             return self::KIND_TEXT;
         }
         return null;
@@ -391,14 +539,14 @@ class YSTPAddonsRestTranslation {
      *
      * @param int|string $key
      */
-    private static function kind_of( $key ): ?string {
+    private function kind_of( $key ): ?string {
         if ( ! is_string( $key ) ) {
             return null;
         }
         if ( in_array( $key, self::HTML_KEYS, true ) || str_ends_with( $key, self::HTML_SUFFIX ) ) {
             return self::KIND_HTML;
         }
-        if ( in_array( $key, self::TEXT_KEYS, true ) ) {
+        if ( in_array( $key, self::TEXT_KEYS, true ) || in_array( $key, self::GROUP_TEXT_KEYS[ $this->group ] ?? [], true ) ) {
             return self::KIND_TEXT;
         }
         foreach ( self::TEXT_SUFFIXES as $suffix ) {
@@ -501,6 +649,272 @@ class YSTPAddonsRestTranslation {
         }
         ksort( $segments );
         return $segments;
+    }
+
+    /**
+     * YS CART 3.0.6 起：TranslatePress 查字串表時，先用 Gettext 字串（網域 ys-cart）的譯文
+     *
+     * 3.0.6 把購物車／結帳 REST 回應裡的字句改成 __() 輸出；頁面上這些字由 TranslatePress 的 Gettext 字串翻譯，
+     * REST 請求裡 TranslatePress 不套用 Gettext 譯文，回應仍是原文。這裡在 translate_page() 期間掛
+     * trp_get_existing_translations：TranslatePress 要查的字串有 Gettext 譯文（機器翻譯或人工核可、沒有 context、
+     * 不是複數形）時，換成那筆譯文並標成已翻譯，所以
+     * - 回應顯示的是與頁面同一筆 Gettext 譯文；Gettext 字串優先，一般字串只在沒有 Gettext 譯文時使用
+     * - 有 Gettext 譯文的字句不會再寫進一般字串表、也不會送自動翻譯
+     * 有佔位符的字句（例 預購 %d 件）比照 sprintf 對回：原文的佔位符以外逐字相同才算，數值帶進譯文。
+     * YS CART 3.0.5.x 的這些字句是寫死的中文，維持查一般字串（回 null，不掛濾器）。
+     *
+     * @return callable|null 掛在 trp_get_existing_translations 的回呼；不適用或讀不到 Gettext 譯文時回 null
+     */
+    private function gettext_injector( string $language ): ?callable {
+        if ( ! defined( 'YS_ECOMMERCE_VERSION' ) || ! self::core_uses_gettext( constant( 'YS_ECOMMERCE_VERSION' ) ) ) {
+            return null;
+        }
+
+        $gettext = $this->gettext_strings( $language );
+        if ( null === $gettext || ( [] === $gettext['exact'] && [] === $gettext['templates'] ) ) {
+            return null;
+        }
+
+        return function ( $dictionary, $prepared_query = '', $strings = [], $language_code = '' ) use ( $language, $gettext ) {
+            if ( $language_code !== $language || ! is_array( $strings ) || false === $dictionary ) {
+                return $dictionary;
+            }
+            $dictionary = is_array( $dictionary ) ? $dictionary : [];
+            foreach ( $strings as $string ) {
+                if ( ! is_string( $string ) && ! is_int( $string ) ) {
+                    continue;
+                }
+                $translated = self::gettext_translation( $gettext, (string) $string );
+                if ( null !== $translated ) {
+                    $dictionary[ $string ] = (object) [
+                        'original'   => (string) $string,
+                        'translated' => $translated,
+                        'status'     => $gettext['status'],
+                    ];
+                }
+            }
+            return $dictionary;
+        };
+    }
+
+    /**
+     * 這個 YS CART 版號是否已改用 __() 輸出（3.0.6 以上）
+     *
+     * 只取版號開頭的數字部分比對：3.0.6-rc、3.0.6-beta2 這類帶後綴的版號算 3.0.6（version_compare 會把它們排在 3.0.6 之前）。
+     * 開頭不是數字、或不是字串時回 false。
+     *
+     * @param mixed $version YS_ECOMMERCE_VERSION
+     */
+    private static function core_uses_gettext( $version ): bool {
+        if ( ! is_string( $version ) || 1 !== preg_match( '/^\d+(?:\.\d+)*/', trim( $version ), $m ) ) {
+            return false;
+        }
+        return version_compare( $m[0], self::GETTEXT_MIN_CORE, '>=' );
+    }
+
+    /**
+     * 讀這個語言的 YS CART Gettext 譯文（每個請求每種語言只查一次）
+     *
+     * @return array{exact: array<string, string>, templates: list<array{regex: string, translated: string, literal: int, args: list<int>}>, status: int}|null
+     */
+    private function gettext_strings( string $language ): ?array {
+        if ( array_key_exists( $language, $this->gettext ) ) {
+            return $this->gettext[ $language ];
+        }
+        $this->gettext[ $language ] = null;
+
+        global $wpdb;
+        if ( ! is_object( $wpdb ) || ! method_exists( $wpdb, 'prepare' ) || ! method_exists( $wpdb, 'get_results' ) ) {
+            return null;
+        }
+
+        $query     = YSTPAddonsTP::component( 'query' );
+        $table     = $query && method_exists( $query, 'get_gettext_table_name' )
+            ? (string) $query->get_gettext_table_name( $language )
+            : (string) $wpdb->prefix . 'trp_gettext_' . strtolower( $language );
+        $originals = $query && method_exists( $query, 'get_table_name_for_gettext_original_strings' )
+            ? (string) $query->get_table_name_for_gettext_original_strings()
+            : (string) $wpdb->prefix . 'trp_gettext_original_strings';
+        foreach ( [ $table, $originals ] as $name ) {
+            // 表名只會是英數與底線（TranslatePress 語言碼無效時回的是錯誤字樣，也擋在這裡）
+            if ( 1 !== preg_match( '/^[A-Za-z0-9_]+$/', $name ) || false !== strpos( $name, 'trp_language_code_is_invalid_error' ) || ! $this->table_exists( $name ) ) {
+                return null;
+            }
+        }
+
+        $machine = $query && method_exists( $query, 'get_constant_machine_translated' ) ? (int) $query->get_constant_machine_translated() : self::STATUS_MACHINE;
+        $human   = $query && method_exists( $query, 'get_constant_human_reviewed' ) ? (int) $query->get_constant_human_reviewed() : self::STATUS_HUMAN;
+        $rows    = $wpdb->get_results( $wpdb->prepare(
+            "SELECT COALESCE( ot.original, tt.original ) AS original, tt.translated, tt.plural_form, ot.context FROM `{$table}` AS tt LEFT JOIN `{$originals}` AS ot ON tt.original_id = ot.id WHERE COALESCE( ot.domain, tt.domain ) = %s AND tt.translated <> '' AND tt.status IN ( %d, %d )",
+            self::GETTEXT_DOMAIN,
+            $machine,
+            $human
+        ) );
+        if ( ! is_array( $rows ) ) {
+            return null;
+        }
+
+        $exact     = [];
+        $templates = [];
+        foreach ( $rows as $row ) {
+            $row        = (array) $row;
+            $original   = $row['original'] ?? null;
+            $translated = $row['translated'] ?? null;
+            $context    = $row['context'] ?? null;
+            if ( ! is_string( $original ) || '' === trim( $original ) || ! is_string( $translated ) || '' === trim( $translated )
+                || ( null !== $context && '' !== $context && 'trp_context' !== $context )
+                || 0 !== (int) ( $row['plural_form'] ?? 0 ) ) {
+                continue;
+            }
+            $original = trim( $original );
+            if ( trim( $translated ) === $original ) {
+                continue;
+            }
+            if ( 1 === preg_match( self::PLACEHOLDER, $original ) ) {
+                $template = self::gettext_template( $original, $translated );
+                if ( null !== $template ) {
+                    $templates[] = $template;
+                }
+                continue;
+            }
+            if ( ! isset( $exact[ $original ] ) ) {
+                $exact[ $original ] = $translated;
+            }
+        }
+
+        $this->gettext[ $language ] = [ 'exact' => $exact, 'templates' => $templates, 'status' => $human ];
+        return $this->gettext[ $language ];
+    }
+
+    /**
+     * 資料表是否存在
+     */
+    private function table_exists( string $table ): bool {
+        global $wpdb;
+        if ( ! method_exists( $wpdb, 'get_var' ) ) {
+            return false;
+        }
+        $like  = method_exists( $wpdb, 'esc_like' ) ? $wpdb->esc_like( $table ) : $table;
+        $found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $like ) );
+        return is_string( $found ) && strtolower( $found ) === strtolower( $table );
+    }
+
+    /**
+     * 有佔位符的 Gettext 原文轉成比對樣式；譯文的佔位符與原文不同（sprintf 會出錯）、或原文佔位符以外沒有文字時回 null
+     *
+     * @return array{regex: string, translated: string, literal: int, args: list<int>}|null
+     */
+    private static function gettext_template( string $original, string $translated ): ?array {
+        if ( self::placeholders( $original ) !== self::placeholders( $translated ) ) {
+            return null;
+        }
+        if ( false === preg_match_all( self::PLACEHOLDER, $original, $found, PREG_OFFSET_CAPTURE ) ) {
+            return null;
+        }
+
+        $regex   = '';
+        $literal = '';
+        $args    = [];
+        $next    = 1;
+        $cursor  = 0;
+        foreach ( $found[0] as [ $token, $offset ] ) {
+            $text     = substr( $original, $cursor, $offset - $cursor );
+            $regex   .= preg_quote( $text, '/' );
+            $literal .= $text;
+            $cursor   = $offset + strlen( $token );
+            if ( '%%' === $token ) {
+                $regex   .= '%';
+                $literal .= '%';
+                continue;
+            }
+            $number = preg_match( '/^%(\d+)\$/', $token, $m ) ? (int) $m[1] : $next++;
+            $type   = substr( $token, -1 );
+            $regex .= in_array( $type, [ 'd', 'u' ], true ) ? '(-?\d+)' : ( in_array( $type, [ 'e', 'E', 'f', 'F', 'g', 'G' ], true ) ? '(-?\d+(?:\.\d+)?)' : '(.+?)' );
+            $args[] = $number;
+        }
+        $tail     = substr( $original, $cursor );
+        $regex   .= preg_quote( $tail, '/' );
+        $literal .= $tail;
+        if ( 1 !== preg_match( '/\p{L}/u', $literal ) ) {
+            return null;
+        }
+        return [ 'regex' => '/^' . $regex . '$/us', 'translated' => $translated, 'literal' => strlen( $literal ), 'args' => $args ];
+    }
+
+    /**
+     * 字串裡的 sprintf 佔位符（不含 %%），排序後回傳
+     *
+     * @return list<string>
+     */
+    private static function placeholders( string $text ): array {
+        preg_match_all( self::PLACEHOLDER, $text, $m );
+        $list = array_values( array_filter( $m[0], static fn( $p ) => '%%' !== $p ) );
+        sort( $list );
+        return $list;
+    }
+
+    /**
+     * TranslatePress 要查的字串對應的 Gettext 譯文；沒有回 null
+     *
+     * 先比完整字串（原樣、實體解回後各比一次），再比有佔位符的原文（取佔位符以外文字最長的那筆）。
+     *
+     * @param array{exact: array<string, string>, templates: list<array{regex: string, translated: string, literal: int, args: list<int>}>, status: int} $gettext
+     */
+    private static function gettext_translation( array $gettext, string $string ): ?string {
+        $candidates = array_values( array_unique( [ trim( $string ), trim( html_entity_decode( $string, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) ] ) );
+        foreach ( $candidates as $candidate ) {
+            if ( '' !== $candidate && isset( $gettext['exact'][ $candidate ] ) ) {
+                return self::sanitize_translation( $gettext['exact'][ $candidate ] );
+            }
+        }
+
+        $best = null;
+        foreach ( $gettext['templates'] as $template ) {
+            if ( null !== $best && $template['literal'] <= $best['literal'] ) {
+                continue;
+            }
+            foreach ( $candidates as $candidate ) {
+                if ( 1 !== preg_match( $template['regex'], $candidate, $m ) ) {
+                    continue;
+                }
+                $values = [];
+                foreach ( $template['args'] as $i => $number ) {
+                    $value = $m[ $i + 1 ];
+                    if ( isset( $values[ $number ] ) && $values[ $number ] !== $value ) {
+                        continue 2;
+                    }
+                    $values[ $number ] = $value;
+                }
+                ksort( $values );
+                if ( array_keys( $values ) !== range( 1, count( $values ) ) && [] !== $values ) {
+                    continue;
+                }
+                try {
+                    $formatted = vsprintf( $template['translated'], array_values( $values ) );
+                } catch ( \Throwable $e ) {
+                    continue;
+                }
+                if ( is_string( $formatted ) && '' !== trim( $formatted ) ) {
+                    $best = [ 'literal' => $template['literal'], 'translated' => $formatted ];
+                    break;
+                }
+            }
+        }
+        return null === $best ? null : self::sanitize_translation( $best['translated'] );
+    }
+
+    /**
+     * 譯文比照 TranslatePress 處理 Gettext 譯文的方式清理（trp_sanitize_string；取不到時用 wp_kses_post）
+     */
+    private static function sanitize_translation( string $translated ): ?string {
+        if ( function_exists( 'trp_sanitize_string' ) ) {
+            $clean = trp_sanitize_string( $translated );
+        } elseif ( function_exists( 'wp_kses_post' ) ) {
+            $clean = wp_kses_post( $translated );
+        } else {
+            $clean = htmlspecialchars( $translated, ENT_QUOTES, 'UTF-8', false );
+        }
+        return is_string( $clean ) && '' !== trim( $clean ) ? $clean : null;
     }
 
     /**

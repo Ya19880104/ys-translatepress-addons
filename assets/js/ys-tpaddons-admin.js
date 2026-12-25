@@ -63,6 +63,9 @@
             var $f = $( this );
             var key = $f.data( 'setting' );
             var val;
+            if ( $f.is( ':radio' ) && ! $f.is( ':checked' ) ) {
+                return;
+            }
             if ( $f.is( ':checkbox' ) ) {
                 val = $f.is( ':checked' ) ? 1 : 0;
             } else {
@@ -248,31 +251,47 @@
         window.location.href = base + only;
     } );
 
-    $( document ).on( 'click', '#ys-tp-io-import', function () {
-        var $btn = $( this );
-        var file = ( document.getElementById( 'ys-tp-io-file' ).files || [] )[0];
-        var $r = $( '#ys-tp-io-result' );
-        if ( ! file ) { $r.text( '請先選擇 JSON 檔' ).css( 'color', '#b3413a' ); return; }
-
+    function sendImport( file, dryRun ) {
         var fd = new FormData();
         fd.append( 'action', 'ys_tp_io_import' );
         fd.append( 'nonce', cfg.nonce );
         fd.append( 'file', file );
+        fd.append( 'mode', $( 'input[name="ys-tp-io-mode"]:checked' ).val() || 'keep' );
+        if ( dryRun ) { fd.append( 'dry_run', '1' ); }
 
+        var $btn = $( '#ys-tp-io-import' );
+        var $r = $( '#ys-tp-io-result' );
         $btn.prop( 'disabled', true );
-        $r.text( cfg.i18n.saving ).css( 'color', '#7a8a96' );
+        $r.text( dryRun ? '計算中…' : cfg.i18n.saving ).css( 'color', '#7a8a96' );
 
-        fetch( cfg.ajax_url, { method: 'POST', body: fd, credentials: 'same-origin' } )
+        return fetch( cfg.ajax_url, { method: 'POST', body: fd, credentials: 'same-origin' } )
             .then( function ( res ) { return res.json(); } )
             .then( function ( res ) {
-                if ( res && res.success ) {
-                    $r.text( '✓ ' + res.data.message ).css( 'color', '#5b9a8b' );
-                } else {
+                if ( ! res || ! res.success ) {
                     $r.text( '✕ ' + ( ( res && res.data && res.data.message ) || cfg.i18n.error ) ).css( 'color', '#b3413a' );
+                    return;
                 }
+                if ( dryRun ) {
+                    $( '#ys-tp-io-keep' ).text( res.data.keep_text );
+                    $( '#ys-tp-io-override' ).text( res.data.override_text );
+                    $r.text( res.data.other_text ).css( 'color', '#7a8a96' );
+                    return;
+                }
+                $r.text( '✓ ' + res.data.message ).css( 'color', '#5b9a8b' );
             } )
             .catch( function () { $r.text( cfg.i18n.error ).css( 'color', '#b3413a' ); } )
             .finally( function () { $btn.prop( 'disabled', false ); } );
+    }
+
+    // 選好檔案先算出兩個選項各影響幾句
+    $( document ).on( 'change', '#ys-tp-io-file', function () {
+        if ( this.files && this.files[0] ) { sendImport( this.files[0], true ); }
+    } );
+
+    $( document ).on( 'click', '#ys-tp-io-import', function () {
+        var file = ( document.getElementById( 'ys-tp-io-file' ).files || [] )[0];
+        if ( ! file ) { $( '#ys-tp-io-result' ).text( '請先選擇 JSON 檔' ).css( 'color', '#b3413a' ); return; }
+        sendImport( file, false );
     } );
 
     /* ───────────── 沿用既有翻譯設定 ───────────── */
@@ -295,6 +314,144 @@
             } )
             .fail( function () { $r.text( cfg.i18n.error ).css( 'color', '#b3413a' ); } )
             .always( function () { $btn.prop( 'disabled', false ).html( oldHtml ); } );
+    } );
+
+    /* ───────────── 清理翻譯資料：檢查列出每一筆，清除勾選的 ───────────── */
+    var cleanup = { items: [], page: 0, busy: false };
+    var CLEANUP_PAGE  = 100; // 一頁幾筆
+    var CLEANUP_BATCH = 200; // 一次送幾筆
+
+    function cleanupStatus( text, isError ) {
+        $( '#ys-tp-cleanup-status' ).text( text ).css( 'color', isError ? '#b3413a' : '' );
+    }
+
+    function cleanupChosen() {
+        return cleanup.items.filter( function ( item ) { return item.checked; } );
+    }
+
+    // 檢查、清除的過程中不能改勾選、不能換頁
+    function cleanupButtons() {
+        var chosen = cleanupChosen().length;
+        var last   = Math.ceil( cleanup.items.length / CLEANUP_PAGE ) - 1;
+        $( '#ys-tp-cleanup' ).find( 'input, button' ).prop( 'disabled', cleanup.busy );
+        $( '#ys-tp-cleanup-remove' ).text( '清除勾選的 ' + chosen + ' 筆' )
+            .prop( { hidden: ! cleanup.items.length, disabled: cleanup.busy || ! chosen } );
+        $( '#ys-tp-cleanup-all' ).prop( { checked: chosen === cleanup.items.length, indeterminate: chosen > 0 && chosen < cleanup.items.length } );
+        $( '.ystp-cleanup-pages [data-page="-1"]' ).prop( 'disabled', cleanup.busy || cleanup.page < 1 );
+        $( '.ystp-cleanup-pages [data-page="1"]' ).prop( 'disabled', cleanup.busy || cleanup.page >= last );
+    }
+
+    function cleanupRender() {
+        var pages = Math.max( 1, Math.ceil( cleanup.items.length / CLEANUP_PAGE ) );
+        cleanup.page = Math.min( Math.max( 0, cleanup.page ), pages - 1 );
+        var from  = cleanup.page * CLEANUP_PAGE;
+        var $body = $( '#ys-tp-cleanup-list tbody' ).empty();
+        cleanup.items.slice( from, from + CLEANUP_PAGE ).forEach( function ( item, i ) {
+            var $box = $( '<input type="checkbox">' ).attr( 'aria-label', '清除「' + item.text + '」' ).data( 'index', from + i ).prop( 'checked', item.checked );
+            var $translations = $( '<td>' );
+            item.translations.forEach( function ( translation ) {
+                $translations.append( $( '<div>' ).append( $( '<span class="ystp-cleanup-lang">' ).text( translation.language ), document.createTextNode( translation.text ) ) );
+            } );
+            if ( ! item.translations.length ) { $translations.addClass( 'is-none' ).text( '（沒有譯文）' ); }
+            $body.append( $( '<tr>' ).append( $( '<td>' ).append( $box ), $( '<td>' ).text( item.text ), $translations, $( '<td>' ).text( item.reason ) ) );
+        } );
+        $( '#ys-tp-cleanup-list' ).prop( 'hidden', ! cleanup.items.length );
+        $( '.ystp-cleanup-pages' ).prop( 'hidden', pages < 2 ).find( 'span' ).text( ( cleanup.page + 1 ) + ' / ' + pages );
+        cleanupButtons();
+    }
+
+    function cleanupPost( data ) {
+        return $.post( cfg.ajax_url, $.extend( { action: 'ys_tp_cleanup', nonce: cfg.nonce, kind: $( 'input[name="ys-tp-cleanup-kind"]:checked' ).val() }, data ) )
+            .then( function ( res ) {
+                return res && res.success ? res.data : $.Deferred().reject( ( res && res.data && res.data.message ) || cfg.i18n.error );
+            }, function () { return $.Deferred().reject( cfg.i18n.error ); } );
+    }
+
+    function cleanupDone( text, isError ) {
+        cleanup.busy = false;
+        cleanupStatus( text, isError );
+        cleanupRender();
+    }
+
+    function cleanupReset() {
+        cleanup.items = [];
+        cleanup.page  = 0;
+        cleanupStatus( '' );
+        cleanupRender();
+    }
+
+    // 一段一段檢查到底；同一段原文在好幾種語言都有時合成一筆
+    function cleanupScan() {
+        var seen = {};
+        cleanupReset();
+        cleanup.busy = true;
+        cleanupButtons();
+        cleanupStatus( '檢查中…' );
+        ( function next( cursor ) {
+            cleanupPost( { cursor: cursor } ).then( function ( data ) {
+                data.items.forEach( function ( item ) {
+                    var key = 'k' + item.text;
+                    if ( ! seen[ key ] ) {
+                        seen[ key ] = item;
+                        cleanup.items.push( item );
+                        return;
+                    }
+                    seen[ key ].translations = seen[ key ].translations.concat( item.translations );
+                    if ( ! item.checked && seen[ key ].checked ) {
+                        seen[ key ].checked = false;
+                        seen[ key ].reason  = item.reason;
+                    }
+                } );
+                if ( data.cursor ) {
+                    cleanupStatus( '檢查中… ' + data.percent + '%，找到 ' + cleanup.items.length + ' 筆' );
+                    next( data.cursor );
+                    return;
+                }
+                cleanupDone( cleanup.items.length ? '找到 ' + cleanup.items.length + ' 筆' : '沒有需要清理的資料' );
+            }, function ( message ) {
+                cleanup.items = [];
+                cleanupDone( message, true );
+            } );
+        } )( '' );
+    }
+
+    function cleanupRemove() {
+        var texts = cleanupChosen().map( function ( item ) { return item.text; } );
+        var total = 0;
+        cleanup.busy = true;
+        cleanupRender();
+        ( function next( from ) {
+            if ( from >= texts.length ) {
+                cleanupDone( '已清除 ' + total + ' 筆' );
+                return;
+            }
+            var batch = texts.slice( from, from + CLEANUP_BATCH );
+            cleanupStatus( '清除中… ' + from + ' / ' + texts.length );
+            cleanupPost( { texts: JSON.stringify( batch ) } ).then( function ( data ) {
+                total += data.removed;
+                cleanup.items = cleanup.items.filter( function ( item ) { return batch.indexOf( item.text ) < 0; } );
+                next( from + CLEANUP_BATCH );
+            }, function ( message ) { cleanupDone( message, true ); } );
+        } )( 0 );
+    }
+
+    $( document ).on( 'click', '#ys-tp-cleanup-scan', cleanupScan );
+    $( document ).on( 'click', '#ys-tp-cleanup-remove', function () {
+        if ( window.confirm( '清除勾選的 ' + cleanupChosen().length + ' 筆？清除後不能復原。' ) ) { cleanupRemove(); }
+    } );
+    $( document ).on( 'change', 'input[name="ys-tp-cleanup-kind"]', cleanupReset );
+    $( document ).on( 'change', '#ys-tp-cleanup-all', function () {
+        var on = this.checked;
+        cleanup.items.forEach( function ( item ) { item.checked = on; } );
+        cleanupRender();
+    } );
+    $( document ).on( 'change', '#ys-tp-cleanup-list tbody input', function () {
+        cleanup.items[ $( this ).data( 'index' ) ].checked = this.checked;
+        cleanupButtons();
+    } );
+    $( document ).on( 'click', '.ystp-cleanup-pages button', function () {
+        cleanup.page += Number( $( this ).data( 'page' ) );
+        cleanupRender();
     } );
 
     /* ───────────── 短代碼點擊複製 ───────────── */

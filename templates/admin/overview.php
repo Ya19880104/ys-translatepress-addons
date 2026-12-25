@@ -94,6 +94,47 @@ $impl_count    = count( array_filter( $modules, static fn( $m ) => ! empty( $m['
     </div>
 
     <?php
+    $builtin_override = 'override' === \YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo::get( \YangSheep\TPAddons\Support\YSTPAddonsBuiltinTranslation::SETTING, 'keep' );
+    foreach ( \YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks::languages() as $builtin_language ) :
+        $builtin = \YangSheep\TPAddons\Support\YSTPAddonsBuiltinImpact::for_language( $builtin_language );
+        if ( null === $builtin ) {
+            continue;
+        }
+        ?>
+        <div class="ystp-panel" style="margin-top:26px;">
+            <div class="ystp-panel-head"><span class="dashicons dashicons-translation"></span>
+                <?php
+                /* translators: 1: 語言名稱 2: 句數 */
+                echo esc_html( sprintf( __( 'YS CART 內建譯文：%1$s（%2$d 句）', 'ys-translatepress-addons' ), $tp_langs[ $builtin_language ] ?? $builtin_language, $builtin['total'] ) );
+                ?>
+            </div>
+            <div class="ystp-panel-body ystp-form" data-form="builtin-<?php echo esc_attr( $builtin_language ); ?>">
+                <div class="ystp-options" role="radiogroup" aria-label="<?php esc_attr_e( '站上已經有譯文的句子', 'ys-translatepress-addons' ); ?>">
+                    <label class="ystp-option">
+                        <input type="radio" name="ystp-builtin-<?php echo esc_attr( $builtin_language ); ?>" value="keep" data-setting="builtin_mode" <?php checked( ! $builtin_override ); ?> />
+                        <span class="ystp-option-title"><?php esc_html_e( '保留現有譯文', 'ys-translatepress-addons' ); ?></span>
+                        <span class="ystp-option-desc"><?php
+                            /* translators: 1: 站上已經有譯文的句數 2: 由內建譯文補上的句數 */
+                            echo esc_html( sprintf( __( '站上已經有譯文的 %1$d 句照用，其餘 %2$d 句用內建譯文。', 'ys-translatepress-addons' ), $builtin['store'], $builtin['total'] - $builtin['store'] ) );
+                        ?></span>
+                    </label>
+                    <label class="ystp-option">
+                        <input type="radio" name="ystp-builtin-<?php echo esc_attr( $builtin_language ); ?>" value="override" data-setting="builtin_mode" <?php checked( $builtin_override ); ?> />
+                        <span class="ystp-option-title"><?php esc_html_e( '用內建譯文覆蓋', 'ys-translatepress-addons' ); ?></span>
+                        <span class="ystp-option-desc"><?php
+                            /* translators: 1: 會換掉的句數 2: 其中人工核可過的句數 */
+                            echo esc_html( sprintf( __( '站上寫法不同的 %1$d 句改用內建譯文，其中 %2$d 句是人工核可過的。站上的譯文不會刪除，改回保留就恢復。', 'ys-translatepress-addons' ), $builtin['different'], $builtin['reviewed'] ) );
+                        ?></span>
+                    </label>
+                </div>
+                <button type="button" class="ystp-btn ystp-btn-primary ystp-save-btn" data-form="builtin-<?php echo esc_attr( $builtin_language ); ?>">
+                    <span class="dashicons dashicons-saved"></span> <?php esc_html_e( '儲存設定', 'ys-translatepress-addons' ); ?>
+                </button>
+            </div>
+        </div>
+    <?php endforeach; ?>
+
+    <?php
     $compat_on   = (int) \YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo::get( 'compat_auto_disable', 1 );
     $hide_upsell = (int) \YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo::get( 'hide_tp_upsell', 0 );
     ?>
@@ -114,6 +155,62 @@ $impl_count    = count( array_filter( $modules, static fn( $m ) => ! empty( $m['
                 <button type="button" class="ystp-btn ystp-btn-primary ystp-save-btn" data-form="compat">
                     <span class="dashicons dashicons-saved"></span> 儲存設定
                 </button>
+            </div>
+        </div>
+    </div>
+
+    <?php
+    $cleanup_kinds = [
+        'personal' => [
+            __( '顧客資料', 'ys-translatepress-addons' ),
+            __( '已經存進 TranslatePress 的顧客姓名、地址、Email、電話、訂單編號。', 'ys-translatepress-addons' ),
+        ],
+    ];
+    if ( in_array( 'en_US', \YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks::languages(), true ) ) {
+        $cleanup_kinds['imported'] = [
+            __( '匯入的程式字串英文', 'ys-translatepress-addons' ),
+            __( '先前匯入的 YS CART 程式字串英文，自己改過的不列。清除後英文頁改用內建譯文，在英文頁下單寫進訂單備註的字恢復中文。', 'ys-translatepress-addons' ),
+        ];
+    }
+    ?>
+    <div class="ystp-panel" id="ys-tp-cleanup" style="margin-top:18px;">
+        <div class="ystp-panel-head"><span class="dashicons dashicons-trash"></span> <?php esc_html_e( '清理翻譯資料', 'ys-translatepress-addons' ); ?></div>
+        <div class="ystp-panel-body">
+            <div class="ystp-options" role="radiogroup" aria-label="<?php esc_attr_e( '要清理的項目', 'ys-translatepress-addons' ); ?>">
+                <?php foreach ( $cleanup_kinds as $cleanup_kind => [ $cleanup_title, $cleanup_desc ] ) : ?>
+                    <label class="ystp-option">
+                        <input type="radio" name="ys-tp-cleanup-kind" value="<?php echo esc_attr( $cleanup_kind ); ?>" <?php checked( 'personal', $cleanup_kind ); ?> />
+                        <span class="ystp-option-title"><?php echo esc_html( $cleanup_title ); ?></span>
+                        <span class="ystp-option-desc"><?php echo esc_html( $cleanup_desc ); ?></span>
+                    </label>
+                <?php endforeach; ?>
+            </div>
+            <div class="ystp-cleanup-foot">
+                <button type="button" class="ystp-btn" id="ys-tp-cleanup-scan">
+                    <span class="dashicons dashicons-search"></span> <?php esc_html_e( '檢查', 'ys-translatepress-addons' ); ?>
+                </button>
+                <button type="button" class="ystp-btn ystp-btn-primary" id="ys-tp-cleanup-remove" hidden></button>
+                <span id="ys-tp-cleanup-status" class="ystp-field-desc" role="status"></span>
+            </div>
+            <div id="ys-tp-cleanup-list" hidden>
+                <div class="ystp-cleanup-scroll">
+                    <table class="ystp-cleanup-table">
+                        <thead>
+                            <tr>
+                                <th scope="col"><input type="checkbox" id="ys-tp-cleanup-all" aria-label="<?php esc_attr_e( '全選', 'ys-translatepress-addons' ); ?>" /></th>
+                                <th scope="col"><?php esc_html_e( '原文', 'ys-translatepress-addons' ); ?></th>
+                                <th scope="col"><?php esc_html_e( '譯文', 'ys-translatepress-addons' ); ?></th>
+                                <th scope="col"><?php esc_html_e( '列入原因', 'ys-translatepress-addons' ); ?></th>
+                            </tr>
+                        </thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+                <div class="ystp-cleanup-pages" hidden>
+                    <button type="button" class="ystp-btn" data-page="-1"><?php esc_html_e( '上一頁', 'ys-translatepress-addons' ); ?></button>
+                    <span class="ystp-field-desc"></span>
+                    <button type="button" class="ystp-btn" data-page="1"><?php esc_html_e( '下一頁', 'ys-translatepress-addons' ); ?></button>
+                </div>
             </div>
         </div>
     </div>

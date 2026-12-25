@@ -4,6 +4,7 @@
  *
  * 從 TranslatePress 的 dictionary／gettext 資料表讀取未翻譯字串（status=0），
  * 透過 AI 供應商批次翻譯後寫回（translated + status=2 機器翻譯）。
+ * 有內建譯文的外掛（YS CART）的程式字串不翻，見 skip_builtin()。
  *
  * @package YangSheep\TPAddons\Modules\AiTranslate
  * @since   0.3.0
@@ -11,6 +12,7 @@
 
 namespace YangSheep\TPAddons\Modules\AiTranslate;
 
+use YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks;
 use YangSheep\TPAddons\Support\YSTPAddonsTP;
 use YangSheep\TPAddons\Modules\AiTranslate\Providers\YSTPAddonsProviderFactory;
 
@@ -53,7 +55,24 @@ class YSTPAddonsTranslationService {
     }
 
     /**
-     * 各語言的翻譯統計
+     * 有內建譯文的外掛，還沒有譯文的程式字串不翻（接在 WHERE 後面的條件；一般字串表沒有這個條件）
+     *
+     * 程式字串表有譯文時，TranslatePress 會讓 __() 在該語言的請求直接回傳譯文，寫進訂單備註的字就不是原文。
+     * 這些字在頁面上由內建譯文顯示，不必翻。
+     */
+    private static function skip_builtin( string $table, string $target ): string {
+        global $wpdb;
+        $domains = self::gettext_table( $target ) === $table ? YSTPAddonsBuiltinPacks::domains( $target ) : [];
+        if ( [] === $domains ) {
+            return '';
+        }
+        $in = implode( ', ', array_fill( 0, count( $domains ), '%s' ) );
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $in 只有 %s。
+        return $wpdb->prepare( " AND ( domain IS NULL OR domain NOT IN ( {$in} ) OR ( status <> 0 AND translated <> '' ) )", $domains );
+    }
+
+    /**
+     * 各語言的翻譯統計；不翻的程式字串不算在內
      *
      * @return array<string, array{total:int, done:int, pending:int}>
      */
@@ -70,8 +89,9 @@ class YSTPAddonsTranslationService {
                 if ( ! self::table_exists( $table ) ) {
                     continue;
                 }
+                $skip = self::skip_builtin( $table, $target );
                 // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $total += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `$table` WHERE original <> ''" );
+                $total += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `$table` WHERE original <> ''{$skip}" );
                 $done  += (int) $wpdb->get_var( "SELECT COUNT(*) FROM `$table` WHERE status <> 0 AND translated <> ''" );
                 // phpcs:enable
             }
@@ -114,10 +134,11 @@ class YSTPAddonsTranslationService {
                 continue;
             }
             $take = $limit - $translated;
+            $skip = self::skip_builtin( $table, $target );
 
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
             $rows = $wpdb->get_results( $wpdb->prepare(
-                "SELECT id, original FROM `$table` WHERE status = 0 AND original <> '' ORDER BY id ASC LIMIT %d",
+                "SELECT id, original FROM `$table` WHERE status = 0 AND original <> ''{$skip} ORDER BY id ASC LIMIT %d",
                 $take
             ) );
             if ( empty( $rows ) ) {

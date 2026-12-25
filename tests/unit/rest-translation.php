@@ -59,6 +59,45 @@ if ( '' === $ystp_r_tp_dir ) {
 $ystp_r_tp_dir = rtrim( str_replace( '\\', '/', $ystp_r_tp_dir ), '/' );
 $ystp_r_has_tp = is_file( $ystp_r_tp_dir . '/includes/class-translation-render.php' );
 
+/*
+ * --core=：YS CART 匯出目錄。讀 ys-cart.php 的版本定義 YS_ECOMMERCE_VERSION（本外掛依此決定是否改用 Gettext 譯文），
+ * 並從該版 src 找出以 __() 等函式（網域 ys-cart）輸出的字句，模擬 TranslatePress 的 Gettext 字串表。
+ * 沒給時不定義 YS_ECOMMERCE_VERSION（等同 YS CART 3.0.5.x 以前：只查一般字串）。
+ * --core-version=：改用這個版號定義 YS_ECOMMERCE_VERSION（例 3.0.6-rc，驗證帶後綴的版號），字句仍取自 --core。
+ */
+$ystp_r_core_dir      = '';
+$ystp_r_core_version  = '';
+$ystp_r_core_override = '';
+$ystp_r_core_gettext  = [];
+foreach ( array_slice( $argv ?? [], 1 ) as $ystp_r_arg ) {
+    if ( 0 === strpos( $ystp_r_arg, '--core=' ) ) {
+        $ystp_r_core_dir = rtrim( str_replace( '\\', '/', substr( $ystp_r_arg, 7 ) ), '/' );
+    }
+    if ( 0 === strpos( $ystp_r_arg, '--core-version=' ) ) {
+        $ystp_r_core_override = substr( $ystp_r_arg, 15 );
+    }
+}
+if ( '' !== $ystp_r_core_dir ) {
+    if ( ! is_file( $ystp_r_core_dir . '/ys-cart.php' ) ) {
+        echo "FAIL: --core 指定的目錄沒有 ys-cart.php：{$ystp_r_core_dir}\n";
+        exit( 1 );
+    }
+    if ( preg_match( "/define\\(\\s*'YS_ECOMMERCE_VERSION',\\s*'([^']+)'\\s*\\)/", (string) file_get_contents( $ystp_r_core_dir . '/ys-cart.php' ), $ystp_r_m ) ) {
+        $ystp_r_core_version = '' !== $ystp_r_core_override ? $ystp_r_core_override : $ystp_r_m[1];
+        define( 'YS_ECOMMERCE_VERSION', $ystp_r_core_version );
+    }
+    $ystp_r_iter = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $ystp_r_core_dir . '/src', FilesystemIterator::SKIP_DOTS ) );
+    foreach ( $ystp_r_iter as $ystp_r_file ) {
+        if ( '.php' !== substr( (string) $ystp_r_file, -4 ) ) {
+            continue;
+        }
+        preg_match_all( "/\\b(?:__|esc_html__|esc_attr__|_e|esc_html_e|esc_attr_e)\\(\\s*'((?:[^'\\\\]|\\\\.)*)'\\s*,\\s*'ys-cart'\\s*\\)/", (string) file_get_contents( (string) $ystp_r_file ), $ystp_r_m );
+        foreach ( $ystp_r_m[1] as $ystp_r_s ) {
+            $ystp_r_core_gettext[ str_replace( [ "\\'", '\\\\' ], [ "'", '\\' ], $ystp_r_s ) ] = true;
+        }
+    }
+}
+
 /* ───────────── 常數 ───────────── */
 
 define( 'ABSPATH', rtrim( str_replace( '\\', '/', sys_get_temp_dir() ), '/' ) . '/ystp-unit-no-such-root/' );
@@ -708,7 +747,7 @@ foreach ( [
     '其他命名空間 wp/v2'                    => '/wp/v2/posts/1',
     '其他外掛命名空間同名路由'              => '/ys-other/v1/cart',
     '同命名空間 admin 路由'                 => '/ys-ecommerce-headless/v1/admin/orders',
-    '同命名空間 account 路由'               => '/ys-ecommerce-headless/v1/account/orders',
+    '同命名空間 print 路由'                 => '/ys-ecommerce-headless/v1/print/invoice',
     '路由第一段只是開頭相同（cartography）' => '/ys-ecommerce-headless/v1/cartography',
     '命名空間只是開頭相同'                  => '/ys-ecommerce-headless/v10/cart',
 ] as $label => $route ) {
@@ -1111,7 +1150,7 @@ $in   = ystp_r_names_payload(
 );
 $in['data']['partitions'][0]['totals']['breakdown'] = [ [ 'level' => 'order', 'title' => '冷凍', 'amount' => 10.0 ] ];
 $in['data']['cart']             = [
-    'items'      => [ 'a1b2' => [ 'title' => '經典禮盒', 'variant_label' => '紅色 / L', 'combo_note' => '套組內' ] ],
+    'items'      => [ 'a1b2' => [ 'title' => [ '經典禮盒' ], 'name' => '經典禮盒', 'meta' => [ 'title' => '冷凍', 'combo_note' => '套組內' ] ] ],
     'partitions' => [ [ 'title' => '一般商品' ] ],
     'totals'     => [ 'breakdown' => [ [ 'level' => 'order', 'title' => '冷凍', 'amount' => 10.0 ] ] ],
 ];
@@ -1134,8 +1173,70 @@ $want = $in;
 $want['data']['items']['a1b2']['title']         = 'Classic Gift Box';
 $want['data']['items']['a1b2']['variant_label'] = 'Red / L';
 $want['data']['partitions'][0]['title']         = 'Regular items';
-t( '只翻固定路徑；name、option_lines、更深一層的 title／combo_note、位置是陣列時底下的字串、溫層小計裡的明細、data.cart、data.totals.title、data.breakdown、data.combo_note、gift_offers、payment_methods、partition_context、data.title、meta 與最外層的同名欄位都不動',
+t( '只翻固定路徑；name、option_lines、更深一層的 title／combo_note、位置是陣列時底下的字串、溫層小計裡的明細、data.cart 的 partitions／totals 與購物車行的 name、更深一層的欄位、data.totals.title、data.breakdown、data.combo_note、gift_offers、payment_methods、partition_context、data.title、meta 與最外層的同名欄位都不動',
     ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+
+echo "\n== J2. SDK 結帳啟動資料的購物車行（data.cart.items.*.title／variant_label／combo_note） ==\n";
+
+/** POST /checkout/bootstrap 的回應形狀：data＝YSCheckoutService 的結帳啟動資料，購物車行在 data.cart.items */
+function ystp_r_bootstrap_payload( array $items ): array {
+    return [
+        'success' => true,
+        'code'    => 'checkout_bootstrap',
+        'message' => '',
+        'data'    => [
+            'contract_version' => '2026-05-06.checkout-bootstrap.v1',
+            'cart'             => [
+                'items'           => $items,
+                'coupon'          => '',
+                'totals'          => [ 'subtotal' => 360.0, 'total' => 360.0, 'breakdown' => [ [ 'level' => 'order', 'title' => '夏季特賣', 'amount' => 10.0 ] ] ],
+                'cart_generation' => 4,
+                'partition_key'   => 'default',
+            ],
+            'cart_count'       => 2,
+            'customer'         => null,
+            'checkout'         => [ 'guest_checkout_enabled' => true, 'all_virtual' => false, 'has_subscription' => false, 'currency' => 'TWD' ],
+            'shipping_methods' => [ 'ys_home' => [ 'id' => 'ys_home', 'title' => '冷凍' ] ],
+            'payment_methods'  => [ 'ys_ecpay' => [ 'id' => 'ys_ecpay', 'title' => '冷凍' ] ],
+            'totals'           => [ 'subtotal' => 360.0, 'total' => 360.0 ],
+        ],
+        'meta'    => [ 'timestamp' => 1766100000 ],
+    ];
+}
+
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/bootstrap' );
+$in   = ystp_r_bootstrap_payload( [
+    'a1b2' => ystp_r_line( '經典禮盒', '紅色 / L', [ 'combo_note' => '套組內', 'option_lines' => [ '經典禮盒' ], 'name' => '冷凍' ] ),
+    3      => ystp_r_line( YSTP_R_NAME_RAW ),
+    5      => ystp_r_line( '無譯文禮盒', '無譯文規格', [ 'combo_note' => '連動配件' ] ),
+] );
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/checkout/bootstrap', 'POST' );
+$want = $in;
+$want['data']['cart']['items']['a1b2']['title']         = 'Classic Gift Box';
+$want['data']['cart']['items']['a1b2']['variant_label'] = 'Red / L';
+$want['data']['cart']['items']['a1b2']['combo_note']    = 'Kit item';
+$want['data']['cart']['items'][3]['title']              = YSTP_R_NAME_EN;
+$want['data']['cart']['items'][5]['combo_note']         = 'Linked accessory';
+t( 'SDK 結帳啟動資料：data.cart.items 的商品名、規格名稱、組合小字有譯文才翻；沒有譯文的原樣；name、option_lines、data.cart.totals 明細、運送與付款方式名稱等其他欄位逐字不變',
+    ystp_r_same( $out, $want ), ystp_r_diff( $out, $want ) );
+t( 'data.cart.items 的鍵與順序不變（a1b2、3、5）', is_array( $out ) && [ 'a1b2', 3, 5 ] === array_keys( $out['data']['cart']['items'] ?? [] ) );
+t( 'SDK 結帳啟動資料一次請求只呼叫一次 translate_page()', 1 === $fake->calls, "calls={$fake->calls}" );
+$sent = $fake->inputs[0] ?? '';
+t( 'data.cart.items 的商品名比照模板以 esc_html() 送出（送 ' . YSTP_R_NAME_HTML . '，不送原值）',
+    false !== strpos( $sent, '>' . YSTP_R_NAME_HTML . '<' ) && false === strpos( $sent, YSTP_R_NAME_RAW ), $sent );
+
+// 列表形式（data.cart.items 是陣列）與沒有前綴的預設語言
+$fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/checkout/bootstrap' );
+$out  = ystp_r_echo( ystp_r_bootstrap_payload( [ ystp_r_line( '經典禮盒' ), ystp_r_line( '經典禮盒', '紅色 / L' ) ] ), '/ys-ecommerce-headless/v1/checkout/bootstrap', 'POST' );
+t( 'data.cart.items 是陣列時逐行翻譯；同一個商品名只送一次', is_array( $out )
+    && 'Classic Gift Box' === ( $out['data']['cart']['items'][0]['title'] ?? '' ) && 'Classic Gift Box' === ( $out['data']['cart']['items'][1]['title'] ?? '' )
+    && 'Red / L' === ( $out['data']['cart']['items'][1]['variant_label'] ?? '' )
+    && 2 === substr_count( $fake->inputs[0] ?? '', '<ystp-rest-seg ' ), $fake->inputs[0] ?? '' );
+
+$fake = ystp_r_request( $base, 'zh_TW', '/wp-json/ys-ecommerce-headless/v1/checkout/bootstrap' );
+$in   = ystp_r_bootstrap_payload( [ 'a1b2' => ystp_r_line( '經典禮盒', '紅色 / L', [ 'combo_note' => '套組內' ] ) ] );
+$out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/checkout/bootstrap', 'POST' );
+t( '預設語言：SDK 結帳啟動資料不翻、不呼叫 translate_page()', ystp_r_same( $out, $in ) && 0 === $fake->calls, "calls={$fake->calls}" );
 
 // 送出的寫法用 WordPress 的 esc_html()（與模板同一支，站上掛了 esc_html 濾器時兩邊一起變）
 $fake = ystp_r_request( $base, 'en_US', '/en/wp-json/ys-ecommerce-headless/v1/cart' );
@@ -1323,6 +1424,43 @@ $in['data']['totals'] = ystp_r_totals_with( [ ystp_r_discount( '夏季特賣', '
 $out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', [ 'navigation_surface' => 'cart' ] );
 t( '預設語言：組合小字與活動名不動、不呼叫 TranslatePress', ystp_r_same( $out, $in ) && 0 === $fake->calls );
 
+/* ═════════════ L. 改用 Gettext 譯文的版本判斷 ═════════════ */
+
+echo "\n== L. 改用 Gettext 譯文的 YS CART 版本判斷（只取版號開頭的數字部分） ==\n";
+$ystp_r_versions = [
+    '3.0.6'         => true,
+    '3.0.6-rc'      => true,
+    '3.0.6-rc.1'    => true,
+    '3.0.6-beta2'   => true,
+    '3.0.6rc1'      => true,
+    '3.0.6.1'       => true,
+    '3.0.7-alpha'   => true,
+    '3.1'           => true,
+    '10.0.0'        => true,
+    ' 3.0.6 '       => true,
+    '3.0.5.1'       => false,
+    '3.0.5.99-beta' => false,
+    '3.0.5-rc'      => false,
+    '3.0'           => false,
+    '3'             => false,
+    ''              => false,
+    'rc-3.0.6'      => false,
+    'v3.0.6'        => false,
+];
+$ystp_r_has_gate = method_exists( YSTP_R_CLASS, 'core_uses_gettext' );
+t( '版本判斷 core_uses_gettext() 存在', $ystp_r_has_gate );
+if ( $ystp_r_has_gate ) {
+    $ystp_r_gate_method = new ReflectionMethod( YSTP_R_CLASS, 'core_uses_gettext' );
+    $ystp_r_gate_wrong  = [];
+    foreach ( $ystp_r_versions as $ystp_r_v => $ystp_r_want ) {
+        if ( $ystp_r_want !== $ystp_r_gate_method->invoke( null, (string) $ystp_r_v ) ) {
+            $ystp_r_gate_wrong[] = "'{$ystp_r_v}' 應為 " . ( $ystp_r_want ? 'true' : 'false' );
+        }
+    }
+    t( '版號帶後綴（3.0.6-rc、3.0.6-beta2、3.0.6rc1）算 3.0.6 以上；3.0.5.x 帶後綴仍不算；非版號字串不算', [] === $ystp_r_gate_wrong, implode( '；', $ystp_r_gate_wrong ) );
+    t( '版本判斷收到非字串（例如 null、數字）回 false、不出錯', false === $ystp_r_gate_method->invoke( null, null ) && false === $ystp_r_gate_method->invoke( null, 306 ) );
+}
+
 /* ═════════════ 第二部分：真正的 TranslatePress ═════════════ */
 
 echo "\n== 第二部分：真正的 TranslatePress translate_page() ==\n";
@@ -1358,8 +1496,11 @@ if ( ! $ystp_r_has_tp ) {
                     $out[ $s ] = (object) [ 'id' => 1, 'original' => $s, 'translated' => $this->dict[ $language_code ][ $s ], 'status' => 2, 'block_type' => 0 ];
                 }
             }
-            return $out;
+            // 與 TRP_Query::get_existing_translations() 相同：結果最後經過 trp_get_existing_translations 濾器
+            return apply_filters( 'trp_get_existing_translations', $out, 'SELECT original,translated, status FROM `wp_trp_dictionary_zh_tw_' . strtolower( (string) $language_code ) . '` WHERE ...', $strings, $language_code, null );
         }
+        public function get_gettext_table_name( $language_code ) { return 'wp_trp_gettext_' . strtolower( (string) $language_code ); }
+        public function get_table_name_for_gettext_original_strings() { return 'wp_trp_gettext_original_strings'; }
         public function get_all_translation_blocks( $language_code ) { return []; }
         public function get_constant_machine_translated() { return 1; }
         public function get_constant_human_reviewed() { return 2; }
@@ -1714,6 +1855,232 @@ if ( ! $ystp_r_has_tp ) {
     $review = ystp_r_review_payload();
     $out    = ystp_r_echo( $review, '/ys-ecommerce-headless/v1/checkout/review' );
     t( '預設語言：回應逐字不變、沒有查字典', ystp_r_same( $out, $review ) && 0 === $query->lookups );
+
+    /* ═════════════ 第三部分：YS CART 3.0.6 改用 __() 的字句改用 Gettext 譯文 ═════════════ */
+
+    echo "\n== 第三部分：YS CART 改用 __() 的字句與 TranslatePress 的 Gettext 譯文 ==\n";
+
+    /**
+     * $wpdb 替身：只認本外掛查 Gettext 字串的 SQL（SHOW TABLES、tt LEFT JOIN ot），比照 MySQL 依 SQL 的網域與狀態條件篩選；
+     * 查詢都要經過 prepare()。
+     */
+    class YSTP_R_Wpdb {
+        public string $prefix = 'wp_';
+        /** @var array<string, bool> 存在的資料表 */
+        public array $tables = [];
+        /** @var list<array{original:string,translated:string,domain:string,status:int,plural_form:int,context:?string}> */
+        public array $gettext = [];
+        /** @var list<string> */
+        public array $queries = [];
+        /** @var list<string> */
+        public array $raw = [];
+        private array $prepared = [];
+        public function esc_like( $text ) { return addcslashes( (string) $text, '_%\\' ); }
+        public function prepare( $query, ...$args ) {
+            if ( 1 === count( $args ) && is_array( $args[0] ) ) {
+                $args = $args[0];
+            }
+            $i   = 0;
+            $sql = preg_replace_callback( '/%[sd]/', static function ( $m ) use ( &$i, $args ) {
+                $v = $args[ $i++ ] ?? '';
+                return '%d' === $m[0] ? (string) (int) $v : "'" . addslashes( (string) $v ) . "'";
+            }, (string) $query );
+            $this->prepared[ $sql ] = true;
+            return $sql;
+        }
+        private function take( $sql ): string {
+            $this->queries[] = (string) $sql;
+            if ( ! isset( $this->prepared[ (string) $sql ] ) ) {
+                $this->raw[] = (string) $sql;
+            }
+            return (string) $sql;
+        }
+        public function get_var( $sql ) {
+            $sql = $this->take( $sql );
+            if ( preg_match( "/^SHOW TABLES LIKE '(.*)'$/s", $sql, $m ) ) {
+                $name = str_replace( [ '\\_', '\\%' ], [ '_', '%' ], stripslashes( $m[1] ) );
+                return isset( $this->tables[ $name ] ) ? $name : null;
+            }
+            return null;
+        }
+        public function get_results( $sql ) {
+            $sql = $this->take( $sql );
+            if ( ! preg_match( '/FROM `(\w+)` AS tt LEFT JOIN `(\w+)` AS ot/', $sql, $m ) || ! isset( $this->tables[ $m[1] ], $this->tables[ $m[2] ] ) ) {
+                return [];
+            }
+            $rows = $this->gettext;
+            if ( preg_match( "/= '([^']*)' AND/", $sql, $d ) ) {
+                $rows = array_filter( $rows, static fn( $r ) => $r['domain'] === $d[1] );
+            }
+            if ( preg_match( '/status IN \( ([\d, ]+) \)/', $sql, $s ) ) {
+                $allowed = array_map( 'intval', explode( ',', $s[1] ) );
+                $rows    = array_filter( $rows, static fn( $r ) => in_array( (int) $r['status'], $allowed, true ) );
+            }
+            if ( false !== strpos( $sql, "translated <> ''" ) ) {
+                $rows = array_filter( $rows, static fn( $r ) => '' !== $r['translated'] );
+            }
+            return array_values( array_map( static fn( $r ) => (object) [ 'original' => $r['original'], 'translated' => $r['translated'], 'plural_form' => $r['plural_form'], 'context' => $r['context'] ], $rows ) );
+        }
+        public function gettext_selects(): int {
+            return count( array_filter( $this->queries, static fn( $q ) => false !== strpos( $q, 'AS tt LEFT JOIN' ) ) );
+        }
+    }
+
+    /** Gettext 字串表一列（網域 ys-cart、沒有 context、單數形、人工核可） */
+    $ystp_r_gt = static function ( string $original, string $translated, array $over = [] ): array {
+        return array_merge( [ 'original' => $original, 'translated' => $translated, 'domain' => 'ys-cart', 'status' => 2, 'plural_form' => 0, 'context' => 'trp_context' ], $over );
+    };
+
+    /** 一般字串與 Gettext 字串都填了譯文的字句：Gettext 譯文刻意寫得與一般字串不同，才分得出用了哪一筆 */
+    $ystp_r_gettext_en = [
+        '已加入購物車。'              => 'Added to your cart.',
+        '優惠碼無效或已停用。'        => 'That coupon code is not valid or is no longer active.',
+        '一般商品'                    => 'Standard items',
+        '套組內'                      => 'In this kit',
+        '預購 %d 件（以下單當下為準）' => '%d on pre-order (as of when you order)',
+    ];
+    // 版號只取開頭的數字部分比對（3.0.6-rc 算 3.0.6）
+    $ystp_r_gate = defined( 'YS_ECOMMERCE_VERSION' ) && 1 === preg_match( '/^\d+(?:\.\d+)*/', (string) constant( 'YS_ECOMMERCE_VERSION' ), $ystp_r_vm )
+        && version_compare( $ystp_r_vm[0], '3.0.6', '>=' );
+    echo 'INFO: YS_ECOMMERCE_VERSION=' . ( defined( 'YS_ECOMMERCE_VERSION' ) ? constant( 'YS_ECOMMERCE_VERSION' ) : '（未定義）' )
+        . '；' . ( $ystp_r_gate ? '應改用 Gettext 譯文' : '應維持查一般字串（0.18.4 行為）' ) . "\n";
+    if ( '' !== $ystp_r_core_dir ) {
+        foreach ( array_keys( $ystp_r_gettext_en ) as $ystp_r_s ) {
+            echo 'INFO: 核心 ' . $ystp_r_core_version . ' 的「' . $ystp_r_s . '」' . ( isset( $ystp_r_core_gettext[ $ystp_r_s ] ) ? '以 __() 輸出' : '不是 __() 輸出' ) . "\n";
+        }
+        echo 'INFO: 核心 ' . $ystp_r_core_version . ' 的訪客長句「優惠碼無效或已停用；若是領券碼，請先登入會員再輸入。」'
+            . ( isset( $ystp_r_core_gettext['優惠碼無效或已停用；若是領券碼，請先登入會員再輸入。'] ) ? '以 __() 輸出' : '不是 __() 輸出' ) . "\n";
+    }
+
+    /**
+     * 這次的 Gettext 字串表：給 --core 時只放該版以 __() 輸出的字句（TranslatePress 只會從頁面的 gettext 呼叫收進這些字句）；
+     * 沒給時全放（用來確認沒有 YS_ECOMMERCE_VERSION 時即使表裡有譯文也不用）。
+     */
+    $ystp_r_gettext_rows = static function () use ( $ystp_r_gettext_en, $ystp_r_core_dir, $ystp_r_core_gettext, $ystp_r_gt ): array {
+        $rows = [];
+        foreach ( $ystp_r_gettext_en as $original => $translated ) {
+            if ( '' === $ystp_r_core_dir || isset( $ystp_r_core_gettext[ $original ] ) ) {
+                $rows[] = $ystp_r_gt( $original, $translated );
+            }
+        }
+        return $rows;
+    };
+    $ystp_r_expect = static function ( string $original, string $regular ) use ( $ystp_r_gate, $ystp_r_gettext_en, $ystp_r_core_dir, $ystp_r_core_gettext ): string {
+        $in_table = isset( $ystp_r_gettext_en[ $original ] ) && ( '' === $ystp_r_core_dir || isset( $ystp_r_core_gettext[ $original ] ) );
+        return ( $ystp_r_gate && $in_table ) ? $ystp_r_gettext_en[ $original ] : $regular;
+    };
+    /** 換一個請求：真正的 TranslatePress＋$wpdb 替身（Gettext 字串表存在） */
+    $ystp_r_gettext_request = static function ( string $uri, array $rows, bool $tables = true ) use ( $ystp_r_real, $base ): array {
+        $query = $ystp_r_real( $base, 'en_US', $uri );
+        $db    = new YSTP_R_Wpdb();
+        if ( $tables ) {
+            $db->tables = [ 'wp_trp_gettext_en_us' => true, 'wp_trp_gettext_original_strings' => true ];
+        }
+        $db->gettext     = $rows;
+        $GLOBALS['wpdb'] = $db;
+        return [ $query, $db ];
+    };
+
+    // 「已加入購物車。」：一般字串與 Gettext 字串都有譯文
+    [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart/items', $ystp_r_gettext_rows() );
+    $out  = ystp_r_echo( $added, '/ys-ecommerce-headless/v1/cart/items', 'POST', [ 'product_id' => 101, 'qty' => 1 ] );
+    $want = $ystp_r_expect( '已加入購物車。', 'Added to cart.' );
+    t( 'Gettext／一般字串都有譯文的「已加入購物車。」：' . ( $ystp_r_gate ? '用 Gettext 譯文（不被一般字串蓋掉）' : '維持用一般字串的譯文' ) . "（應為 {$want}）",
+        is_array( $out ) && $want === $out['message'], is_array( $out ) ? (string) $out['message'] : '' );
+    t( '同一回應的商品名照查一般字串（Gettext 字串表沒有這筆）', is_array( $out ) && 'Classic Gift Box' === $out['data']['items']['p101_v7']['title'] );
+    t( 'Gettext 字串只查一次、經過 prepare()、只查網域 ys-cart 與狀態 1、2',
+        ( $ystp_r_gate ? 1 : 0 ) === $db->gettext_selects() && [] === $db->raw
+        && ( ! $ystp_r_gate || ( false !== strpos( implode( "\n", $db->queries ), "= 'ys-cart' AND" ) && false !== strpos( implode( "\n", $db->queries ), 'status IN ( 1, 2 )' ) ) ),
+        implode( "\n", $db->queries ) );
+    t( '翻完後 trp_get_existing_translations 上沒有留下本外掛的回呼', [] === array_merge( ...array_values( $GLOBALS['ystp_r_filters']['trp_get_existing_translations'] ?? [ [] ] ) ) );
+
+    // 一般字串沒有譯文、Gettext 有：3.0.6 用 Gettext 譯文且不寫入一般字串表；舊核心照 0.18.4 寫入一般字串表
+    [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart/items', $ystp_r_gettext_rows() );
+    unset( $query->dict['en_US']['已加入購物車。'] );
+    $out      = ystp_r_echo( $added, '/ys-ecommerce-headless/v1/cart/items', 'POST', [ 'product_id' => 101, 'qty' => 1 ] );
+    $want     = $ystp_r_expect( '已加入購物車。', '已加入購物車。' );
+    $inserted = in_array( '已加入購物車。', $query->inserted, true );
+    t( '一般字串沒有譯文的「已加入購物車。」：' . ( $want !== '已加入購物車。' ? '用 Gettext 譯文，不寫進一般字串表' : '回原文並寫進一般字串表（0.18.4 行為）' ),
+        is_array( $out ) && $want === $out['message'] && ( $want !== '已加入購物車。' ? ! $inserted : $inserted ),
+        ystp_r_compact_json( [ 'message' => is_array( $out ) ? $out['message'] : null, 'inserted' => $query->inserted ] ) );
+
+    // Gettext 有這筆但沒有可用的譯文（未翻譯、相似字串、別的網域、有 context、複數形）：照查一般字串
+    [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart/coupon', [
+        $ystp_r_gt( '優惠碼無效或已停用。', '', [ 'status' => 0 ] ),
+        $ystp_r_gt( '優惠碼無效或已停用。', 'Similar text', [ 'status' => 3 ] ),
+        $ystp_r_gt( '優惠碼無效或已停用。', 'Other domain', [ 'domain' => 'woocommerce' ] ),
+        $ystp_r_gt( '優惠碼無效或已停用。', 'With context', [ 'context' => 'button' ] ),
+        $ystp_r_gt( '優惠碼無效或已停用。', 'Plural form', [ 'plural_form' => 1 ] ),
+    ] );
+    $out = ystp_r_echo( $coupon, '/ys-ecommerce-headless/v1/cart/coupon', 'POST', [ 'code' => 'SAVE10' ] );
+    t( 'Gettext 字串沒有可用的譯文（未翻譯、相似字串、別的網域、有 context、複數形）：照用一般字串的譯文',
+        is_array( $out ) && 'This coupon code is invalid or no longer active.' === $out['message'], is_array( $out ) ? (string) $out['message'] : '' );
+
+    // 名稱（溫層名稱）、組合小字、HTML 片段裡的字句
+    [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart', $ystp_r_gettext_rows() );
+    $in   = ystp_r_names_payload( [ 'c1' => ystp_r_line( '經典禮盒', '', [ 'combo_note' => '套組內' ] ) ], [ ystp_r_partition( 'default', '一般商品', true ) ] );
+    $in['data']['notice_html'] = '<p class="ys-ec-notice">已加入購物車。</p>';
+    $out  = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', [ 'navigation_surface' => 'mini_cart' ] );
+    $want_partition = $ystp_r_expect( '一般商品', 'Regular items' );
+    $want_note      = $ystp_r_expect( '套組內', 'Kit item' );
+    $want_html      = $ystp_r_expect( '已加入購物車。', 'Added to cart.' );
+    t( "溫層名稱「一般商品」應為 {$want_partition}、組合小字「套組內」應為 {$want_note}；商品名照查一般字串",
+        is_array( $out ) && $want_partition === $out['data']['partitions'][0]['title'] && $want_note === $out['data']['items']['c1']['combo_note']
+        && 'Classic Gift Box' === $out['data']['items']['c1']['title'], ystp_r_compact_json( is_array( $out ) ? $out['data'] : $out ) );
+    t( "HTML 片段裡的「已加入購物車。」應為 {$want_html}", is_array( $out ) && false !== strpos( (string) $out['data']['notice_html'], '>' . $want_html . '</p>' ),
+        is_array( $out ) ? (string) $out['data']['notice_html'] : '' );
+
+    // 有佔位符的字句：迷你購物車重畫時的預購件數句
+    [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart?navigation_surface=mini_cart', $ystp_r_gettext_rows() );
+    $out   = ystp_r_echo( ystp_r_preorder_payload( (object) [ 0 => YSTP_R_PRE1_ZH, 3 => YSTP_R_PRE3_ZH, 5 => '預購 兩 件（以下單當下為準）' ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+    $lines = is_array( $out ) ? (array) $out['meta']['mini_cart_preorder']['lines'] : [];
+    $want1 = ( $ystp_r_gate && ( '' === $ystp_r_core_dir || isset( $ystp_r_core_gettext['預購 %d 件（以下單當下為準）'] ) ) ) ? '1 on pre-order (as of when you order)' : YSTP_R_PRE1_EN;
+    $want3 = ( $ystp_r_gate && ( '' === $ystp_r_core_dir || isset( $ystp_r_core_gettext['預購 %d 件（以下單當下為準）'] ) ) ) ? '3 on pre-order (as of when you order)' : YSTP_R_PRE3_EN;
+    t( "預購件數句（Gettext 原文 預購 %d 件…）：件數帶進譯文（應為 {$want1}／{$want3}）；佔位符位置不是數字的句子不算",
+        $want1 === ( $lines['0'] ?? $lines[0] ?? null ) && $want3 === ( $lines['3'] ?? $lines[3] ?? null ) && '預購 兩 件（以下單當下為準）' === ( $lines['5'] ?? $lines[5] ?? null ),
+        ystp_r_compact_json( $lines ) );
+
+    if ( $ystp_r_gate ) {
+        // 譯文的佔位符與原文不同（sprintf 會出錯）：不用，照查一般字串
+        [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart?navigation_surface=mini_cart', [
+            $ystp_r_gt( '預購 %d 件（以下單當下為準）', '%s on pre-order and %d more' ),
+        ] );
+        $out   = ystp_r_echo( ystp_r_preorder_payload( (object) [ 3 => YSTP_R_PRE3_ZH ] ), '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+        $lines = is_array( $out ) ? (array) $out['meta']['mini_cart_preorder']['lines'] : [];
+        t( '有佔位符的 Gettext 譯文與原文的佔位符不同：不用，照用一般字串的譯文', YSTP_R_PRE3_EN === ( $lines['3'] ?? $lines[3] ?? null ), ystp_r_compact_json( $lines ) );
+
+        // 撇號：頁面上的寫法（&#039;）與 Gettext 原文（'）對得上；譯文的 HTML 經過 TranslatePress 的清理
+        [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart', [
+            $ystp_r_gt( "Tom's 套組", "Tom's kit<script>alert(1)</script>" ),
+        ] );
+        $in  = ystp_r_names_payload( [ 'c1' => ystp_r_line( "Tom's 套組" ) ], [] );
+        $out = ystp_r_echo( $in, '/ys-ecommerce-headless/v1/cart', 'GET', $mini );
+        t( "名稱以 esc_html() 的寫法送出（Tom&#039;s 套組）也對得上 Gettext 原文，譯文的 script 拿掉、實體解回",
+            is_array( $out ) && "Tom's kit" === $out['data']['items']['c1']['title'], is_array( $out ) ? (string) $out['data']['items']['c1']['title'] : '' );
+
+        // 站方讓 REST 也套用 Gettext（字句已帶 TranslatePress 的 gettext 標記）：不重複翻、不寫進一般字串表
+        [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart/items', $ystp_r_gettext_rows() );
+        $marked            = $added;
+        $marked['message'] = '#!trpst#trp-gettext data-trpgettextoriginal=12#!trpen#Added to your cart.#!trpst#/trp-gettext#!trpen#';
+        $out = ystp_r_echo( $marked, '/ys-ecommerce-headless/v1/cart/items', 'POST', [ 'product_id' => 101, 'qty' => 1 ] );
+        t( '字句已帶 gettext 標記（站方讓 REST 套用 Gettext）：輸出譯文本身、沒有標記，不寫進一般字串表',
+            is_array( $out ) && 'Added to your cart.' === $out['message'] && ! in_array( 'Added to your cart.', $query->inserted, true ),
+            ystp_r_compact_json( [ 'message' => is_array( $out ) ? $out['message'] : null, 'inserted' => $query->inserted ] ) );
+
+        // Gettext 字串表不存在：照 0.18.4 查一般字串，不報錯
+        [ $query, $db ] = $ystp_r_gettext_request( '/en/wp-json/ys-ecommerce-headless/v1/cart/items', $ystp_r_gettext_rows(), false );
+        $out = ystp_r_echo( $added, '/ys-ecommerce-headless/v1/cart/items', 'POST', [ 'product_id' => 101, 'qty' => 1 ] );
+        t( 'Gettext 字串表不存在：照用一般字串的譯文、不查 Gettext 字串', is_array( $out ) && 'Added to cart.' === $out['message'] && 0 === $db->gettext_selects() );
+
+        // 預設語言：不查 Gettext 字串
+        [ $query, $db ] = $ystp_r_gettext_request( '/wp-json/ys-ecommerce-headless/v1/cart/items', $ystp_r_gettext_rows() );
+        $GLOBALS['TRP_LANGUAGE'] = 'zh_TW';
+        $out = ystp_r_echo( $added, '/ys-ecommerce-headless/v1/cart/items', 'POST', [ 'product_id' => 101, 'qty' => 1 ] );
+        t( '預設語言：回應逐字不變、不查 Gettext 字串', ystp_r_same( $out, $added ) && [] === $db->queries );
+    } else {
+        t( '沒有改用 Gettext（YS CART 3.0.5.x 以前或未定義版本）：不查 Gettext 字串表', 0 === $db->gettext_selects(), implode( "\n", $db->queries ) );
+    }
+    unset( $GLOBALS['wpdb'] );
 }
 
 t( '本外掛與測試程式碼無 PHP 警告／注意', empty( $GLOBALS['ystp_r_notices'] ), implode( ' | ', array_slice( $GLOBALS['ystp_r_notices'], 0, 3 ) ) );
