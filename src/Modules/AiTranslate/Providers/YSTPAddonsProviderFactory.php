@@ -85,7 +85,7 @@ class YSTPAddonsProviderFactory {
         }
 
         return self::make( $id, [
-            'key'    => (string) YSTPAddonsSettingsRepo::get( 'ai_key_' . $id, '' ),
+            'key'    => YSTPAddonsSettingsRepo::get_secret( 'ai_key_' . $id ),
             'model'  => (string) YSTPAddonsSettingsRepo::get( 'ai_model_' . $id, '' ),
             'prompt' => (string) YSTPAddonsSettingsRepo::get( 'ai_prompt', '' ),
         ] );

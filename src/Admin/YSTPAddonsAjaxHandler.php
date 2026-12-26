@@ -18,6 +18,7 @@ use YangSheep\TPAddons\Support\YSTPAddonsMigration;
 use YangSheep\TPAddons\Support\YSTPAddonsCompat;
 use YangSheep\TPAddons\Support\YSTPAddonsImportedGettextCleaner;
 use YangSheep\TPAddons\Support\YSTPAddonsPersonalDataCleaner;
+use YangSheep\TPAddons\Support\YSTPAddonsSecret;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -73,14 +74,22 @@ class YSTPAddonsAjaxHandler {
         // 多行欄位（保留換行）
         $multiline = [ 'ai_prompt' ];
 
-        $saved_keys = [];
+        $values = [];
         foreach ( $raw as $key => $value ) {
             $safe_key = sanitize_key( $key );
             if ( '' === $safe_key ) {
                 continue;
             }
-            // API 金鑰留空表示「保留既有」，不覆寫
-            if ( 0 === strpos( $safe_key, 'ai_key_' ) && ( ! is_string( $value ) || '' === trim( $value ) ) ) {
+            // API 金鑰加密保存；留空表示「保留既有」，不覆寫
+            if ( YSTPAddonsSettingsRepo::is_secret( $safe_key ) ) {
+                $secret = is_string( $value ) ? sanitize_text_field( $value ) : '';
+                if ( '' !== $secret ) {
+                    try {
+                        $values[ $safe_key ] = YSTPAddonsSecret::seal( $secret );
+                    } catch ( \RuntimeException $e ) {
+                        wp_send_json_error( [ 'message' => $e->getMessage() ] );
+                    }
+                }
                 continue;
             }
 
@@ -92,9 +101,10 @@ class YSTPAddonsAjaxHandler {
                 $clean = sanitize_text_field( (string) $value );
             }
 
-            YSTPAddonsSettingsRepo::set( $safe_key, $clean );
-            $saved_keys[] = $safe_key;
+            $values[ $safe_key ] = $clean;
         }
+
+        $saved_keys = array_keys( array_filter( $values, static fn( $value, $key ) => YSTPAddonsSettingsRepo::set( (string) $key, $value ), ARRAY_FILTER_USE_BOTH ) );
 
         /**
          * 設定已儲存（供模組據此失效快取，如內容語言規則的隱藏清單）
@@ -103,6 +113,9 @@ class YSTPAddonsAjaxHandler {
          */
         do_action( 'ys_tp_settings_saved', $saved_keys );
 
+        if ( count( $saved_keys ) < count( $values ) ) {
+            wp_send_json_error( [ 'message' => __( '設定沒有寫進資料庫，請再按一次儲存。', 'ys-translatepress-addons' ) ] );
+        }
         wp_send_json_success( [ 'message' => __( '已儲存', 'ys-translatepress-addons' ) ] );
     }
 

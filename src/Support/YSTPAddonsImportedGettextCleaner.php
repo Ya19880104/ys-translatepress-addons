@@ -20,7 +20,7 @@ defined( 'ABSPATH' ) || exit;
 class YSTPAddonsImportedGettextCleaner extends YSTPAddonsCleaner {
 
     /** 匯入檔的語言 */
-    private const LANGUAGE = 'en_US';
+    public const LANGUAGE = 'en_US';
 
     /** 一次讀幾列 */
     private const READ = 2000;
@@ -29,7 +29,7 @@ class YSTPAddonsImportedGettextCleaner extends YSTPAddonsCleaner {
     private const TRANSLATED = " AND translated <> '' AND status IN ( 1, 2 )";
 
     /** @var array<string, int>|null 匯入檔的清單：md5 => 序號 */
-    private ?array $imported = null;
+    private static ?array $imported = null;
 
     public function scan( string $cursor ): array {
         global $wpdb;
@@ -107,10 +107,15 @@ class YSTPAddonsImportedGettextCleaner extends YSTPAddonsCleaner {
     }
 
     private function is_imported( object $row ): bool {
-        if ( null === $this->imported ) {
+        return self::matches( (string) $row->original, (string) $row->translated );
+    }
+
+    /** 原文與譯文都和匯入檔相同 */
+    public static function matches( string $original, string $translated ): bool {
+        if ( null === self::$imported ) {
             $list           = include YS_TP_PLUGIN_DIR . 'languages/builtin/ys-cart-en-imported.php';
-            $this->imported = array_flip( is_array( $list ) ? $list : [] );
+            self::$imported = array_flip( is_array( $list ) ? $list : [] );
         }
-        return isset( $this->imported[ md5( $row->original . "\n" . $row->translated ) ] );
+        return isset( self::$imported[ md5( $original . "\n" . $translated ) ] );
     }
 }

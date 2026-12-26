@@ -85,6 +85,8 @@
         } ).done( function ( res ) {
             if ( res && res.success ) {
                 toast( res.data.message || cfg.i18n.saved );
+                // 重新輸入的金鑰存好了，欄位下的紅字拿掉
+                $scope.find( '[data-setting]' ).filter( function () { return '' !== $( this ).val(); } ).next( '.ystp-field-error' ).remove();
             } else {
                 toast( ( res && res.data && res.data.message ) || cfg.i18n.error, true );
             }

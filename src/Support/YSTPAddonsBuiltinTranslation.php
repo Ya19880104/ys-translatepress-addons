@@ -11,6 +11,10 @@
  * 選項列（購物車等處的「大杯：原味 ×2」）是一般文字，分不出來源的比對條件不會換它，所以依元素的屬性認出來、在第 2 步整列比；
  * REST 回應的同一種列（option_lines）用 option_lines() 比，兩邊的字相同。
  *
+ * 套組標頭與折扣列名稱（「【套組】花語三件組 × 1 組」「套組優惠：花語三件組」「優惠券：代碼」）也依元素認出來，在第 2 步把固定字換成譯文、
+ * 標成不翻，名稱留成單獨一段文字：TranslatePress 照一般字串處理，店家在編輯器可以只填名稱，也不會每種組數、金額各存一筆。
+ * 優惠碼照原字，不查也不收。REST 回應的同一種欄位用 labels() 比。
+ *
  * 另外登記 YS CART 元素裡 TranslatePress 預設不翻的屬性（商品圖的替代文字、表格在手機上顯示的欄名等），
  * 沒有內建譯文的字由 TranslatePress 照一般字串處理，店家可以自己填譯文。
  *
@@ -41,6 +45,9 @@ class YSTPAddonsBuiltinTranslation {
 
     /** 整份都是字句的腳本字典：變數名稱是 ys…Text（自選口味外掛），或綠界外掛結帳頁改付款方式時的提示 */
     private const TEXT_VARIABLE = '/\b(?:ys[A-Z]\w*Text|ysCartEcpayCheckoutStore)\s*=\s*$/';
+
+    /** 標籤與內容都沒有 ys-ec 的附加外掛腳本：上面兩種字典，和內容權限外掛的可閱讀清單（那一份只換用 __() 寫的字） */
+    private const OTHER_SCRIPT = '/\b(?:ys[A-Z]\w*Text|ysCartEcpayCheckoutStore|YS_CA_Frontend)\s*=\s*\{/';
 
     /** 自選口味外掛改數量時，用這份字典把「每組」從兩邊的選項列拿掉再比是不是同一列，見 script() */
     private const COMPARE_VARIABLE = '/\bysFlavorKitSetText\s*=\s*$/';
@@ -82,8 +89,24 @@ class YSTPAddonsBuiltinTranslation {
         'data-ys-flavor-kit-unit'                   => '[data-ys-flavor-kit-unit]',
     ];
 
+    /** 認得頁面上每一張圖的選擇器 */
+    private const ALL_IMAGES = [ 'img', 'img[alt]', '[alt]' ];
+
     /** 選項列：購物車、迷你購物車、結帳、感謝頁、會員中心訂單；裡面只有文字與 gettext 標記 */
     private const OPTION_LINE = '~(<([a-z]+)\s[^>]*?\bdata-ys-ec-(?:cart-option-line|mini-cart-option-line|checkout-option-line|ty-option|order-option)(?=[\s=>])[^>]*+)>((?:[^<]++|</?trp-gettext\b[^>]*+>)*+)(?=</\2>)~i';
+
+    /**
+     * 固定字接上名稱或優惠碼的欄位：套組標頭（購物車、迷你購物車、結帳、完成頁、會員中心訂單）、折扣列名稱（購物車、結帳摘要、完成頁、
+     * 會員中心訂單的金額摘要）；裡面只有文字與 gettext 標記
+     */
+    private const LABEL = '~(<([a-z]+)\s(?:[^>]*?\s)?(?:data-ys-ec-(?:ty-combo|order-combo|mini-cart-combo-head|checkout-combo-head)(?=[\s=>])|class="(?:[^">]*\s)?ys-ec-(?:cart-combo-title|cart-discount-label|summary-label|ty-summary__label)(?=[\s"]))[^>]*+>|<div class="ys-ec-order-detail__summary-row"><span>)((?:[^<]++|</?trp-gettext\b[^>]*+>)++)~i';
+
+    /** 查單頁的結果：從這個區塊起，每列的名稱是 <p><strong>名稱：</strong> */
+    private const RESULT_BLOCK = '<div class="ys-ec-order-result"';
+    private const RESULT_LABEL = '~(<(p)><strong>)((?:[^<]++|</?trp-gettext\b[^>]*+>)++)(?=</strong>)~i';
+
+    /** 直接接著文字的 gettext 開頭標記 */
+    private const OPEN_TAG = '~<trp-gettext\b[^>]*+>(?=[^<])~i';
 
     /** 購物車列裡給腳本換字用的選項列（JSON：買一組的寫法、買好幾組的寫法）：要和頁面上的選項列同樣的字 */
     private const OPTION_LINES_ATTRIBUTE = 'data-ys-flavor-kit-lines';
@@ -100,6 +123,12 @@ class YSTPAddonsBuiltinTranslation {
     /** @var array<string, true>|null 這個請求處理過的頁面裡出現的 ATTRIBUTES 屬性與 alt（null＝還沒處理過頁面） */
     private ?array $present = null;
 
+    /** YS CART 圖片替代文字的登記名稱 */
+    private const ALT = 'ys_ec_alt';
+
+    /** @var list<string> 別人登記的替代文字（登記名稱） */
+    private array $other_alt = [];
+
     /**
      * 掛上濾器
      */
@@ -109,10 +138,24 @@ class YSTPAddonsBuiltinTranslation {
         // 500：排在 TranslatePress 與本外掛其他模組的前置處理之後
         add_filter( 'trp_before_translate_content', [ $this, 'translate_output' ], 500 );
         add_filter( 'trp_node_accessors', [ $this, 'register_attributes' ], 20 );
+        add_filter( 'trp_translateable_strings', [ $this, 'drop_repeated_alt' ], 20 );
         // 11：TranslatePress 在 init 10 載入這個語言的 gettext 譯文
         add_action( 'init', [ $this, 'override_gettext' ], 11 );
         // 1000：排在各外掛加上自己的列之後
         add_filter( 'ys_ec_cart_line_option_rows', [ $this, 'plain_option_rows' ], 1000 );
+        add_filter( 'ys_ec_translates_nt_symbol', [ $this, 'knows_nt_symbol' ] );
+    }
+
+    /**
+     * ys_ec_translates_nt_symbol：這一頁有內建譯文時，接在句子裡的金額也可以寫「NT$」，和單獨的金額一致
+     *
+     * 沒有內建譯文的語言維持「$」：店家填過的整句譯文是用「$」對的。
+     *
+     * @param mixed $knows
+     * @return mixed
+     */
+    public function knows_nt_symbol( $knows ) {
+        return true === $knows || null !== YSTPAddonsBuiltinPacks::current() ? true : $knows;
     }
 
     /**
@@ -180,17 +223,25 @@ class YSTPAddonsBuiltinTranslation {
 
             $mode = YSTPAddonsRestTranslation::is_translating() ? YSTPAddonsBuiltinPack::RESPONSE : YSTPAddonsBuiltinPack::PAGE;
             $want = [];
+            $note = static function ( string $name ) use ( &$want ): ?string {
+                $want[ $name ]                                      = true;
+                $want[ YSTPAddonsBuiltinPack::without_nt( $name ) ] = true;
+                return null;
+            };
             foreach ( $missing as $string => $unused ) {
-                $pack->translate( (string) $string, $mode, static function ( string $name ) use ( &$want ): ?string {
-                    $want[ $name ] = true;
-                    return null;
-                } );
+                $string = (string) $string;
+                if ( YSTPAddonsBuiltinPack::without_nt( $string ) !== $string ) {
+                    $note( $string );
+                }
+                $pack->translate( $string, $mode, $note );
             }
             $names  = self::names( YSTPAddonsStoreTranslations::find( array_keys( $want ), $language, $dictionary ), true );
             $filled = [];
             foreach ( $missing as $string => $unused ) {
                 $string = (string) $string;
-                $found  = $pack->translate( $string, $mode, $names );
+                // 店家填過「$」那一句的，照店家的
+                $own   = YSTPAddonsBuiltinPack::without_nt( $string ) !== $string ? $names( $string ) : null;
+                $found = $override ? $pack->translate( $string, $mode, $names ) ?? $own : $own ?? $pack->translate( $string, $mode, $names );
                 if ( null === $found ) {
                     continue;
                 }
@@ -275,6 +326,32 @@ class YSTPAddonsBuiltinTranslation {
     }
 
     /**
+     * REST 回應的套組標頭、折扣列名稱（一般文字）=> 與頁面上相同的譯文；不是這幾種句型、或店家有整句譯文的不列（照一般字串處理）
+     *
+     * @param list<string> $lines
+     * @return array<string, string>
+     */
+    public static function labels( array $lines, string $language ): array {
+        try {
+            $pack = self::pack( $language );
+            return null === $pack ? [] : self::twice( $pack, $language, static function ( callable $text ) use ( $lines ): array {
+                $out = [];
+                foreach ( $lines as $line ) {
+                    $parts = self::label_parts( esc_html( $line ), $text );
+                    if ( null === $parts ) {
+                        continue;
+                    }
+                    $parts[1]     = '' === $parts[1] ? '' : $text( $parts[1], true, YSTPAddonsBuiltinPack::RESPONSE ) ?? $parts[1];
+                    $out[ $line ] = html_entity_decode( implode( '', $parts ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+                }
+                return $out;
+            } ) ?? [];
+        } catch ( \Throwable $e ) {
+            return [];
+        }
+    }
+
+    /**
      * ys_ec_cart_line_option_rows：拿掉外掛用 __() 帶進來的 TranslatePress 標記
      *
      * YS CART 把標籤截到 40 字、內容截到 200 字，標記自己就有八十幾個字，被截斷後剩下的會顯示出來；
@@ -305,7 +382,8 @@ class YSTPAddonsBuiltinTranslation {
     private static function twice( YSTPAddonsBuiltinPack $pack, string $language, callable $run ) {
         $want = [];
         $note = static function ( string $text ) use ( &$want ): ?string {
-            $want[ trim( $text ) ] = true;
+            $want[ trim( $text ) ]                                      = true;
+            $want[ YSTPAddonsBuiltinPack::without_nt( trim( $text ) ) ] = true;
             return null;
         };
         $run( static function ( string $text, bool $html, string $mode = YSTPAddonsBuiltinPack::CODE ) use ( $pack, $note ): ?string {
@@ -340,8 +418,10 @@ class YSTPAddonsBuiltinTranslation {
         // 頁面裡沒有的屬性不登記：TranslatePress 每登記一種就要把整頁找一遍
         $attributes = null === $this->present ? self::ATTRIBUTES : array_intersect_key( self::ATTRIBUTES, $this->present );
         // 圖片替代文字：翻譯編輯器裡圖片只能有一個欄位，登記了會蓋掉換圖的欄位，所以編輯器預覽時不登記；
-        // 本外掛的 SEO 模組已登記所有圖片時也不重複
-        if ( ( null === $this->present || isset( $this->present['alt'] ) ) && ! self::is_editor_preview() && ! in_array( 'alt', array_column( $accessors, 'accessor' ), true ) ) {
+        // 已經有人登記所有圖片時（例如本外掛的 SEO 模組）也不用再加
+        $alt             = array_filter( $accessors, static fn( $accessor ): bool => is_array( $accessor ) && 'alt' === ( $accessor['accessor'] ?? null ) );
+        $this->other_alt = array_map( 'strval', array_keys( $alt ) );
+        if ( ( null === $this->present || isset( $this->present['alt'] ) ) && ! self::is_editor_preview() && [] === array_intersect( self::ALL_IMAGES, array_column( $alt, 'selector' ) ) ) {
             $attributes['alt'] = '[class*="ys-ec-"] img[alt], img[class*="ys-ec-"][alt]';
         }
         foreach ( $attributes as $attribute => $selector ) {
@@ -352,6 +432,34 @@ class YSTPAddonsBuiltinTranslation {
             ];
         }
         return $accessors;
+    }
+
+    /**
+     * trp_translateable_strings：同一張圖的替代文字，網站自己的登記也認得時只留網站的
+     *
+     * 留兩份 TranslatePress 會換兩次：譯文裡有原文時（Ring → Ring Set）第二次又換一遍，變成 Ring Set Set。
+     *
+     * @param mixed $found translateable_strings 與 nodes 兩個一一對應的陣列
+     * @return mixed
+     */
+    public function drop_repeated_alt( $found ) {
+        if ( [] === $this->other_alt || ! is_array( $found ) || ! is_array( $found['nodes'] ?? null ) || ! is_array( $found['translateable_strings'] ?? null ) ) {
+            return $found;
+        }
+        $images = [];
+        foreach ( $found['nodes'] as $node ) {
+            if ( is_object( $node['node'] ?? null ) && in_array( $node['type'] ?? '', $this->other_alt, true ) ) {
+                $images[ spl_object_id( $node['node'] ) ] = true;
+            }
+        }
+        foreach ( [] === $images ? [] : $found['nodes'] as $i => $node ) {
+            if ( self::ALT === ( $node['type'] ?? '' ) && is_object( $node['node'] ?? null ) && isset( $images[ spl_object_id( $node['node'] ) ] ) ) {
+                unset( $found['nodes'][ $i ], $found['translateable_strings'][ $i ] );
+            }
+        }
+        $found['nodes']                 = array_values( $found['nodes'] );
+        $found['translateable_strings'] = array_values( $found['translateable_strings'] );
+        return $found;
     }
 
     /**
@@ -380,13 +488,20 @@ class YSTPAddonsBuiltinTranslation {
     /**
      * 查店家譯文的函式：拿掉標籤；$html＝true 時回頁面上的寫法，否則回純文字
      *
+     * 金額寫「NT$」、店家填的是「$」那一句時，用店家的譯文、符號換成「NT$」。
+     *
      * @param array<string, string> $store
      */
     private static function names( array $store, bool $html ): callable {
         return static function ( string $text ) use ( $store, $html ): ?string {
             $found = $store[ $text ] ?? $store[ esc_html( $text ) ] ?? null;
             if ( null === $found ) {
-                return null;
+                $plain = YSTPAddonsBuiltinPack::without_nt( $text );
+                $found = $plain === $text ? null : $store[ $plain ] ?? $store[ esc_html( $plain ) ] ?? null;
+                if ( null === $found ) {
+                    return null;
+                }
+                $found = YSTPAddonsBuiltinPack::with_nt( $found );
             }
             $found = trim( wp_strip_all_tags( $found ) );
             if ( ! $html ) {
@@ -479,7 +594,63 @@ class YSTPAddonsBuiltinTranslation {
                 return $m[1] . ( null === $found ? '>' . $plain : ' data-no-translation="">' . $found );
             }, $html ) ?? $html;
         }
+        if ( 1 === preg_match( '~combo|discount-label|summary~', $html ) ) {
+            $one  = static fn( array $m ): string => $m[1] . self::label_html( $m[3], $text );
+            $html = preg_replace_callback( self::LABEL, $one, $html ) ?? $html;
+        }
+        $at = strpos( $html, self::RESULT_BLOCK );
+        if ( false !== $at ) {
+            $one  = static fn( array $m ): string => $m[1] . self::label_html( $m[3], $text );
+            $rest = substr( $html, $at );
+            $html = substr( $html, 0, $at ) . ( preg_replace_callback( self::RESULT_LABEL, $one, $rest ) ?? $rest );
+        }
         return false === stripos( $html, 'trp-gettext' ) ? $html : $this->marked( $html, $text );
+    }
+
+    /**
+     * 套組標頭、折扣列名稱在頁面上的寫法：固定字是譯文、標成不翻，名稱是單獨一段文字；不是這幾種句型時原樣
+     *
+     * 用 __() 寫的字帶著 gettext 標記：固定字放回原本的標記裡，翻譯編輯器照樣點得到；核心寫死的字比照 TranslatePress 的寫法包起來。
+     */
+    private static function label_html( string $html, callable $text ): string {
+        $parts = 1 === preg_match( '/^(\s*)(.*?)(\s*)$/su', (string) preg_replace( self::TAG, '', $html ), $m ) ? self::label_parts( $m[2], $text ) : null;
+        if ( null === $parts ) {
+            return $html;
+        }
+        preg_match_all( self::OPEN_TAG, $html, $tags );
+        $tags  = $tags[0];
+        $fixed = static function ( string $words, ?string $tag ): string {
+            if ( '' === $words ) {
+                return '';
+            }
+            return ( $tag ?? '<trp-wrap class="trp-wrap" data-no-translation="">' ) . $words . ( null === $tag ? '</trp-wrap>' : '</trp-gettext>' );
+        };
+        return $m[1] . $fixed( $parts[0], $tags[0] ?? null ) . $parts[1] . $fixed( $parts[2], [] === $tags ? null : end( $tags ) ) . $m[3];
+    }
+
+    /**
+     * 拆成固定字（譯文）、名稱（原文）、固定字（譯文），都是頁面上的寫法；不是這幾種句型、或店家有整句譯文時回 null
+     *
+     * @return array{0: string, 1: string, 2: string}|null
+     */
+    private static function label_parts( string $plain, callable $text ): ?array {
+        if ( ! YSTPAddonsBuiltinPack::has_chinese( $plain ) ) {
+            return null;
+        }
+        $cut   = static fn( string $label ): ?array => null === ( $found = $text( $label, true, YSTPAddonsBuiltinPack::LABEL ) ) ? null : explode( YSTPAddonsBuiltinPack::SEPARATOR, $found );
+        $parts = $cut( $plain );
+        // 查單頁在名稱後面多接一個「：」；連「：」整句填過譯文的照店家的
+        $label = str_ends_with( $plain, '：' ) ? substr( $plain, 0, -strlen( '：' ) ) : $plain;
+        if ( $label !== $plain && ( null === $parts || 3 === count( $parts ) ) ) {
+            $parts = $cut( $label );
+        }
+        if ( null === $parts || 3 !== count( $parts ) ) {
+            return null;
+        }
+        if ( $label !== $plain ) {
+            $parts[ '' === $parts[1] ? 0 : 2 ] .= ': ';
+        }
+        return [ esc_html( $parts[0] ), $parts[1], esc_html( $parts[2] ) ];
     }
 
     /**
@@ -617,7 +788,7 @@ class YSTPAddonsBuiltinTranslation {
      */
     private function script( string $tag, string $code, callable $text, YSTPAddonsBuiltinPack $pack ): string {
         if ( 1 === preg_match( '~\stype=(["\'])(?!text/javascript|application/javascript|module)[^"\']+\1~i', $tag )
-            || ( 1 !== preg_match( '~\sid=(["\'])ys-ec~i', $tag ) && false === strpos( $code, 'ys-ec-' ) && false === strpos( $code, 'ysEc' ) && 1 !== preg_match( '/\b(?:ys[A-Z]\w*Text|ysCartEcpayCheckoutStore)\s*=\s*\{/', $code ) ) ) {
+            || ( 1 !== preg_match( '~\sid=(["\'])ys-ec~i', $tag ) && false === strpos( $code, 'ys-ec-' ) && false === strpos( $code, 'ysEc' ) && 1 !== preg_match( self::OTHER_SCRIPT, $code ) ) ) {
             return $code;
         }
         // 比對用的字典：有的列有譯文、有的維持原文，兩種寫法都要拿得掉。口味外掛以 %s 切開後逐段拿掉，所以兩種接在一起

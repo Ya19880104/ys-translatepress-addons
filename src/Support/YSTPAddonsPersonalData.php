@@ -17,6 +17,9 @@
  * - 寄信時：收件人的會員資料
  * - 寫法就看得出來的：Email（網站與商店自己的除外）、遮蔽過的姓名、Email、卡號與帳號（王＊明、***@example.com、****1234）
  *
+ * 只有金額的字（NT$990）也走同一條路：每個不同的金額、每種語言都會存一筆，開了自動翻譯還會逐一送出去。
+ * 「$990」TranslatePress 本來就不收；YS CART 3.0.7 起翻譯頁寫「NT$990」，它看到英文字母就收。
+ *
  * 翻譯編輯器預覽：店家可能要翻含有客服信箱的句子，所以只擋前三種；擋的字不列入可點選翻譯的清單。
  * 濾器 ys_tp_is_personal_text 可以改變單一段文字的判斷；ys_tp_personal_data_guard 回傳 false 關掉整個功能。
  *
@@ -37,6 +40,9 @@ class YSTPAddonsPersonalData {
      */
     private const MASKED = '/(?<![\p{L}\p{N}＊])(?![長寬高深厚徑LWHD]＊[長寬高深厚徑LWHD](?!\p{L}))\p{L}＊+\p{L}?(?![\p{L}\p{N}＊])'
         . '|\*@|[*＊•●]{4,}\s?\d{4}(?!\d)|[*＊•●]{2,}\s?\d{2,5}(?!\s?[\p{L}\p{N}%％])/u';
+
+    /** 只有幣別和數字：NT$990、−$110、NT$480 – NT$990、USD 12.50 */
+    private const AMOUNT = '/^(?=.*\d)(?=.*(?:[$€£¥]|[A-Z]{3}))(?:(?:NT|US|HK|SG|AU|CA|NZ)(?=\$)|\b(?:TWD|NTD|USD|HKD|MOP|CNY|JPY|KRW|EUR|GBP|SGD|MYR|THB|VND|PHP|IDR|AUD|CAD|NZD)\b|[^\p{L}])+$/su';
 
     /** 一次最多拿幾個像訂單編號的字去查 */
     private const MAX_TOKENS = 300;
@@ -139,7 +145,7 @@ class YSTPAddonsPersonalData {
     }
 
     /**
-     * trp_get_existing_translations：查不到、又含有顧客資料的字，補一筆空譯文
+     * trp_get_existing_translations：查不到、又含有顧客資料或只有金額的字，補一筆空譯文
      *
      * @param mixed $dictionary 原文 => 資料列；查詢失敗時是 false
      * @param mixed $query      SQL（不使用）
@@ -161,7 +167,8 @@ class YSTPAddonsPersonalData {
                 $missing[] = $string;
             }
         }
-        foreach ( $this->personal( $missing, $strings, false ) as $string ) {
+        $amounts = array_filter( $missing, static fn( string $string ): bool => 1 === preg_match( self::AMOUNT, html_entity_decode( $string, ENT_QUOTES | ENT_HTML5, 'UTF-8' ) ) );
+        foreach ( [ ...$amounts, ...$this->personal( array_diff( $missing, $amounts ), $strings, false ) ] as $string ) {
             $dictionary[ $string ] = (object) [
                 'original'   => $string,
                 'translated' => '',

@@ -13,6 +13,7 @@ defined( 'ABSPATH' ) || exit;
 
 use YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo;
 use YangSheep\TPAddons\Modules\AiTranslate\YSTPAddonsTranslationService;
+use YangSheep\TPAddons\Support\YSTPAddonsSecret;
 
 $provider = (string) YSTPAddonsSettingsRepo::get( 'ai_provider', 'openai' );
 $auto     = (int) YSTPAddonsSettingsRepo::get( 'ai_auto_enabled', 0 );
@@ -77,7 +78,7 @@ $pending = YSTPAddonsTranslationService::pending_total();
             </div>
 
             <?php foreach ( $providers as $pid => $p ) :
-                $k = (string) YSTPAddonsSettingsRepo::get( 'ai_key_' . $pid, '' );
+                $k = YSTPAddonsSettingsRepo::get_secret( 'ai_key_' . $pid );
                 $m = (string) YSTPAddonsSettingsRepo::get( 'ai_model_' . $pid, '' );
                 ?>
                 <div class="ystp-ai-provider-block" data-provider="<?php echo esc_attr( $pid ); ?>" style="border:1px solid #eef1f4;border-radius:10px;padding:14px 16px;margin-bottom:12px;<?php echo $provider === $pid ? '' : 'display:none;'; ?>">
@@ -86,7 +87,13 @@ $pending = YSTPAddonsTranslationService::pending_total();
                         <label>API 金鑰</label>
                         <input type="password" autocomplete="off" data-setting="ai_key_<?php echo esc_attr( $pid ); ?>"
                             placeholder="<?php echo esc_attr( $k !== '' ? $mask( $k ) : 'sk-...' ); ?>" value="" style="max-width:100%;" />
-                        <p class="ystp-field-desc"><?php esc_html_e( '留空表示保留既有金鑰。', 'ys-translatepress-addons' ); ?></p>
+                        <?php if ( '' === $k && '' !== (string) YSTPAddonsSettingsRepo::get( 'ai_key_' . $pid, '' ) ) : ?>
+                            <p class="ystp-field-error"><?php echo esc_html( YSTPAddonsSecret::ready()
+                                ? __( '存著的 API 金鑰用網站目前的加密金鑰解不開，請重新輸入。', 'ys-translatepress-addons' )
+                                : __( '主機缺 PHP OpenSSL 擴充，讀不到存著的 API 金鑰，請主機商開啟這個擴充。', 'ys-translatepress-addons' ) ); ?></p>
+                        <?php else : ?>
+                            <p class="ystp-field-desc"><?php esc_html_e( '留空表示保留既有金鑰。', 'ys-translatepress-addons' ); ?></p>
+                        <?php endif; ?>
                     </div>
                     <div class="ystp-field" style="margin-bottom:0;">
                         <label><?php esc_html_e( '模型', 'ys-translatepress-addons' ); ?></label>

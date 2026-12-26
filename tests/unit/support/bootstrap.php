@@ -17,9 +17,9 @@ if ( 'cli' !== PHP_SAPI ) {
 
 error_reporting( E_ALL );
 
-$GLOBALS['ystp_args'] = [ 'tp' => '', 'core' => '', 'flavor' => '' ];
+$GLOBALS['ystp_args'] = [ 'tp' => '', 'core' => '', 'flavor' => '', 'access' => '' ];
 foreach ( array_slice( $argv ?? [], 1 ) as $ystp_arg ) {
-    if ( preg_match( '/^--(tp|core|flavor)=(.*)$/s', $ystp_arg, $ystp_m ) ) {
+    if ( preg_match( '/^--(tp|core|flavor|access)=(.*)$/s', $ystp_arg, $ystp_m ) ) {
         $GLOBALS['ystp_args'][ $ystp_m[1] ] = rtrim( str_replace( '\\', '/', $ystp_m[2] ), '/' );
     }
 }

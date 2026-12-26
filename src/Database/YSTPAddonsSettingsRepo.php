@@ -8,6 +8,8 @@
 
 namespace YangSheep\TPAddons\Database;
 
+use YangSheep\TPAddons\Support\YSTPAddonsSecret;
+
 defined( 'ABSPATH' ) || exit;
 
 class YSTPAddonsSettingsRepo {
@@ -17,6 +19,44 @@ class YSTPAddonsSettingsRepo {
 
     /** 快取「查無此鍵」的哨兵值（避免未設定的鍵每次都打 DB） */
     private const MISS = "\0ystp_miss\0";
+
+    /** 加密保存的設定（AI 供應商的 API 金鑰）的鍵名開頭 */
+    private const SECRET = 'ai_key_';
+
+    public static function is_secret( string $key ): bool {
+        return str_starts_with( $key, self::SECRET );
+    }
+
+    /**
+     * 取得加密保存的設定；解不開時是空字串
+     */
+    public static function get_secret( string $key ): string {
+        return YSTPAddonsSecret::open( (string) self::get( $key, '' ) );
+    }
+
+    /**
+     * 把還沒加密的秘密加密（升級時跑一次）；沒辦法加密時舊值留著照用
+     */
+    public static function seal_secrets(): void {
+        global $wpdb;
+        $table = YSTPAddonsTableMaker::settings_table();
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT setting_key, setting_val FROM {$table} WHERE setting_key LIKE %s", $wpdb->esc_like( self::SECRET ) . '%' ) );
+        foreach ( is_array( $rows ) ? $rows : [] as $row ) {
+            if ( '' === $row->setting_val || YSTPAddonsSecret::is_sealed( $row->setting_val ) ) {
+                continue;
+            }
+            try {
+                $sealed = YSTPAddonsSecret::seal( $row->setting_val );
+            } catch ( \RuntimeException $e ) {
+                return;
+            }
+            // 條件帶舊值：這時店家剛好存了新的，不蓋掉
+            $wpdb->update( $table, [ 'setting_val' => $sealed ], [ 'setting_key' => $row->setting_key, 'setting_val' => $row->setting_val ], [ '%s' ], [ '%s', '%s' ] );
+            unset( self::$cache[ $row->setting_key ] );
+        }
+    }
 
     /**
      * 取得設定值

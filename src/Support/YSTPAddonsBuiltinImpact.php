@@ -17,12 +17,14 @@ class YSTPAddonsBuiltinImpact {
     /** 一次查詢的句數 */
     private const BATCH = 500;
 
-    /** TranslatePress「人工核可」的狀態值 */
-    private const STATUS_HUMAN = 2;
+    /** TranslatePress「機器翻譯」「人工核可」的狀態值 */
+    private const STATUS_MACHINE = 1;
+    private const STATUS_HUMAN   = 2;
 
     /**
-     * @return array{total: int, store: int, different: int, reviewed: int}|null
-     *         total 內建收錄幾句；store 站上已經有譯文的；different 站上的寫法和內建不同的，其中 reviewed 人工核可過。
+     * @return array{total: int, store: int, different: int, reviewed: int, imported: int}|null
+     *         total 內建收錄幾句；store 站上已經有譯文的；different 站上的寫法和內建不同的，其中 reviewed 人工核可過；
+     *         imported 以前匯入、還沒清掉的 Gettext（見 YSTPAddonsImportedGettextCleaner）。
      *         這個語言沒有內建譯文時回 null
      */
     public static function for_language( string $language ): ?array {
@@ -35,6 +37,7 @@ class YSTPAddonsBuiltinImpact {
         $store     = [];
         $different = [];
         $reviewed  = [];
+        $imported  = [];
         $compare   = static function ( $rows ) use ( $pack, &$store, &$different, &$reviewed ): void {
             foreach ( is_array( $rows ) ? $rows : [] as $row ) {
                 $original = (string) $row->original;
@@ -62,7 +65,13 @@ class YSTPAddonsBuiltinImpact {
         }
         $table = YSTPAddonsTranslationService::gettext_table( $language );
         if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
-            $compare( $wpdb->get_results( $wpdb->prepare( "SELECT original, translated, status FROM `{$table}` WHERE domain LIKE %s AND status <> 0 AND translated <> ''", YSTPAddonsBuiltinTranslation::DOMAIN_PREFIX . '%' ) ) );
+            $rows = $wpdb->get_results( $wpdb->prepare( "SELECT original, translated, status FROM `{$table}` WHERE domain LIKE %s AND status <> 0 AND translated <> ''", YSTPAddonsBuiltinTranslation::DOMAIN_PREFIX . '%' ) );
+            $compare( $rows );
+            foreach ( YSTPAddonsImportedGettextCleaner::LANGUAGE === $language && is_array( $rows ) ? $rows : [] as $row ) {
+                if ( in_array( (int) $row->status, [ self::STATUS_MACHINE, self::STATUS_HUMAN ], true ) && YSTPAddonsImportedGettextCleaner::matches( (string) $row->original, (string) $row->translated ) ) {
+                    $imported[ (string) $row->original ] = true;
+                }
+            }
         }
         // phpcs:enable
 
@@ -71,6 +80,7 @@ class YSTPAddonsBuiltinImpact {
             'store'     => count( $store ),
             'different' => count( $different ),
             'reviewed'  => count( $reviewed ),
+            'imported'  => count( $imported ),
         ];
     }
 }

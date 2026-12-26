@@ -85,6 +85,24 @@ $query->dict['en_US']['結帳']      = [ '', 0 ];
 same( '翻譯編輯器預覽：照樣顯示英文', ystp_lookup( $query, [ '加入購物車', '結帳', '經典耳環' ] ), [ '經典耳環' => 'Classic earrings', '加入購物車' => 'Add to cart', '結帳' => 'Checkout' ] );
 same( '翻譯編輯器預覽：把還沒收錄的字以「未翻譯」收進字串表，店家才能點選修改；已有的不重複收', $query->inserted, [ '加入購物車' ] );
 
+echo "\n== 3b. 金額符號：YS CART 3.0.7 起翻譯頁寫「NT\$」 ==\n";
+unset( $_REQUEST['trp-edit-translation'] );
+$nt = static fn() => apply_filters( 'ys_ec_translates_nt_symbol', false );
+ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
+same( '英文頁：告訴 YS CART 句子裡可以寫「NT$」', $nt(), true );
+ystp_request( 'zh_TW', '/', [], YSTP_BOOT );
+same( '中文頁不變', $nt(), false );
+ystp_request( 'ja', '/ja/', [], YSTP_BOOT );
+same( '沒有內建譯文的語言（日文）不變：店家填過的整句是用「$」對的', $nt(), false );
+same( '別的外掛已經回 true 時照它的', apply_filters( 'ys_ec_translates_nt_symbol', true ), true );
+$query       = ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
+$query->dict = [ 'en_US' => [ '滿 $500 可用' => [ 'Orders over $500 only', 2 ] ] ];
+same( '店家對「$」的整句填過的譯文照用，符號跟著換；沒填過的用內建的', ystp_lookup( $query, [ '滿 NT$500 可用', '滿 NT$800 可用', '滿 $500 可用' ] ),
+    [ '滿 $500 可用' => 'Orders over $500 only', '滿 NT$500 可用' => 'Orders over NT$500 only', '滿 NT$800 可用' => str_replace( '$', 'NT$', ystp_lookup( $query, [ '滿 $800 可用' ] )['滿 $800 可用'] ) ] );
+$row = static fn( string $words ): string => '<p class="ys-ec-hint"><trp-gettext data-trpgettextoriginal=5>' . $words . '</trp-gettext></p>';
+same( '輸出層（用 __() 寫的字）也一樣', apply_filters( 'trp_before_translate_content', $row( '滿 NT$500 可用' ) . $row( '滿 $500 可用' ) ), $row( 'Orders over NT$500 only' ) . $row( 'Orders over $500 only' ) );
+same( '沒有寫進字串表', $query->inserted, [] );
+
 echo "\n== 4. 寫進資料庫的字維持中文 ==\n";
 $query = ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
 $hooks = array_values( array_filter( array_keys( $GLOBALS['ystp_filters'] ), static fn( $h ) => 1 === preg_match( '/gettext|textdomain|locale|^trp_process_gettext/', (string) $h ) ) );
@@ -153,6 +171,8 @@ $json = '{"nonce":"a1b2","texts":{"cart.add":"\u52a0\u5165\u8cfc\u7269\u8eca","c
 $want = '{"nonce":"a1b2","texts":{"cart.add":"Add to cart","cart.count":"%d items","own":"\u5e97\u5bb6\u516c\u544a"},"items":{},"cart":{"title":"\u52a0\u5165\u8cfc\u7269\u8eca","city":"\u53f0\u5317\u5e02"},"rate":1.50}';
 same( '腳本字典：texts 裡的值換英文；商品名、地址等資料、空物件、數字寫法都不變', $run( "<script id=\"ys-ec-cart-js-extra\">\nvar ysEcCart = {$json};\n//# sourceURL=x\n</script>" ), "<script id=\"ys-ec-cart-js-extra\">\nvar ysEcCart = {$want};\n//# sourceURL=x\n</script>" );
 same( '腳本字典：labels、componentLabels 也換；鍵名是中文時不動', $run( '<script id="ys-ec-storefront-sdk-js-extra">var a = {"labels":{"加入購物車":"結帳"},"componentLabels":{"mini":{"title":"購物車"}}};</script>' ), '<script id="ys-ec-storefront-sdk-js-extra">var a = {"labels":{"加入購物車":"Checkout"},"componentLabels":{"mini":{"title":"Cart"}}};</script>' );
+$gated = static fn( string $empty, string $open ): string => '<script id="ys-ca-frontend-js-before">window.YS_CA_Frontend = ' . json_encode( [ 'namespace' => 'ys-cart/v1', 'endpoints' => [ 'read' => '/ys-cart/v1/read' ], 'i18n' => [ 'empty' => $empty, 'open' => $open ] ], JSON_UNESCAPED_UNICODE ) . ';</script>';
+same( '內容權限外掛的可閱讀清單：腳本裡用 __() 寫的字換英文，沒有標記的資料不動', [ $run( $gated( $gt( '購物車' ), $gt( '結帳' ) ) ), $run( $gated( '購物車', $gt( '結帳' ) ) ) ], [ $gated( 'Cart', 'Checkout' ), $gated( '購物車', 'Checkout' ) ] );
 same( '別的外掛的腳本不動', $run( '<script id="other-js-extra">var a = {"texts":{"x":"加入購物車"}};</script>' ), '<script id="other-js-extra">var a = {"texts":{"x":"加入購物車"}};</script>' );
 same( 'JSON-LD 不在這裡改', $run( '<script type="application/ld+json">{"name":"加入購物車","x":"ys-ec-"}</script>' ), '<script type="application/ld+json">{"name":"加入購物車","x":"ys-ec-"}</script>' );
 $inline = "<script>\n(function(){ var f = document.getElementById('ys-ec-form'); // 說明：'加入購物車'\n/* \"結帳\" */ f.textContent = '加入購物車'; f.title = \"結帳\"; f.name = '店家公告'; f.x = 'it\\'s 加入購物車'; })();\n</script>";
@@ -259,6 +279,55 @@ $rows = static fn( $rows ) => apply_filters( 'ys_ec_cart_line_option_rows', $row
 same( 'YS CART 收到的列沒有 TranslatePress 標記（標籤超過 40 字會被截斷，剩下的標記會顯示出來）', $rows( [ [ 'label' => ystp_gt( '口味', 1234 ), 'value' => '大杯 ' . ystp_gt( '每組 原味 ×2' ) ], [ 'label' => '大杯', 'value' => '原味 ×2' ] ] ), [ [ 'label' => '口味', 'value' => '大杯 每組 原味 ×2' ], [ 'label' => '大杯', 'value' => '原味 ×2' ] ] );
 same( '列的格式不對時原樣交回', [ $rows( null ), $rows( [ 'x', [ 'label' => 5 ] ] ) ], [ null, [ 'x', [ 'label' => 5 ] ] ] );
 
+echo "\n== 6d. 套組標頭與折扣列名稱：固定字是英文，名稱自己一段 ==\n";
+$wrap = static fn( string $text ): string => '<trp-wrap class="trp-wrap" data-no-translation="">' . $text . '</trp-wrap>';
+$cell = static fn( string $class, string $text ): string => "<span class=\"{$class}\">{$text}</span>";
+$paid = '【一起購買】花語 &amp; 香氛 × 1 組　套組價 $2,990（省 $370）';
+$head = '【套組】花語三件組';
+$fields = [
+    // 訂單完成頁、會員中心訂單明細：核心寫死的字
+    '完成頁的套組標頭'             => [ '<span class="ys-ec-ty-item__meta" data-ys-ec-ty-combo>%s</span>', $paid, $wrap( '[Buy together] ' ) . '花語 &amp; 香氛' . $wrap( ' × 1 set, bundle price $2,990 (save $370)' ) ],
+    '會員訂單的套組標頭'           => [ '<span data-ys-ec-order-combo>%s</span>', '【連動組合】花束　省 $400', $wrap( '[Linked set] ' ) . '花束' . $wrap( ', save $400' ) ],
+    '完成頁的套組優惠'             => [ '<span class="ys-ec-ty-summary__label">%s</span>', "\n\t套組優惠：花語三件組\n", "\n\t" . $wrap( 'Bundle discount: ' ) . "花語三件組\n" ],
+    '會員訂單的套組優惠'           => [ '<div class="ys-ec-order-detail__summary-row"><span>%s</span><strong>-$370</strong></div>', '套組優惠：花語三件組', $wrap( 'Bundle discount: ' ) . '花語三件組' ],
+    // 購物車、迷你購物車、結帳：用 __() 寫的字帶著標記，翻譯編輯器照樣點得到固定字
+    '購物車的套組標頭'             => [ '<span class="ys-ec-cart-combo-title">%s</span>', $gt( $head ), $gt( '[Bundle] ' ) . '花語三件組' ],
+    '結帳的套組標頭'               => [ '<span class="ys-ec-x" data-ys-ec-checkout-combo-head>%s</span>', $gt( $head ) . ' × ' . $gt( '2 組', 6 ), $gt( '[Bundle] ' ) . '花語三件組' . $gt( ' × 2 sets', 6 ) ],
+    '迷你購物車的套組標頭'         => [ '<div data-ys-ec-mini-cart-combo-head class="x">%s <span>x</span></div>', $gt( $head ) . ' × ' . $gt( '1 組', 6 ), $gt( '[Bundle] ' ) . '花語三件組' . $gt( ' × 1 set', 6 ) ],
+    '購物車的活動折扣（英文名稱）' => [ $cell( 'ys-ec-cart-discount-label', '%s' ), $gt( '折扣：Summer Sale' ), $gt( 'Discount: ' ) . 'Summer Sale' ],
+    '結帳的自動免運（英文名稱）'   => [ '<span class="ys-ec-summary-label" style="color:#666;">%s</span>', $gt( '免運：Summer Sale' ), $gt( 'Free shipping: ' ) . 'Summer Sale' ],
+    // 優惠碼照原字，不查、不收；店家字串表剛好有同樣的字也一樣
+    '中文優惠碼'                   => [ $cell( 'ys-ec-cart-discount-label', '%s' ), '優惠券：夏季優惠', $wrap( 'Coupon: 夏季優惠' ) ],
+    '含空白的優惠碼'               => [ $cell( 'ys-ec-summary-label', '%s' ), '免運優惠券：Save 10% off', $wrap( 'Free shipping coupon: Save 10% off' ) ],
+    '完成頁的優惠碼'               => [ $cell( 'ys-ec-ty-summary__label', '%s' ), '優惠券折扣（夏季優惠）', $wrap( 'Coupon discount (夏季優惠)' ) ],
+    // 查單頁：名稱後面再接「：」，外面多一層標記
+    '查單頁的套組優惠'             => [ '<div class="ys-ec-order-result"><p><strong>%s</strong>-$370</p></div>', $gt( '套組優惠：花語三件組：' ), $gt( 'Bundle discount: ' ) . '花語三件組' . $gt( ': ' ) ],
+    '查單頁的優惠碼'               => [ '<div class="ys-ec-order-result"><p><strong>%s</strong>-$370</p></div>', $gt( $gt( '優惠券折扣（夏季優惠）', 6 ) . '：' ), $gt( 'Coupon discount (夏季優惠): ', 6 ) ],
+];
+$query       = ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
+$query->dict = [ 'en_US' => [ '夏季優惠' => 'Summer deals' ] ];
+foreach ( $fields as $title => [ $html, $zh, $en ] ) {
+    same( $title, $run( str_replace( '%s', $zh, $html ) ), str_replace( '%s', $en, $html ) );
+    same( "{$title}：再跑一次不變", $run( str_replace( '%s', $en, $html ) ), str_replace( '%s', $en, $html ) );
+}
+$_REQUEST['trp-edit-translation'] = 'preview';
+[ $html, $zh, $en ] = $fields['完成頁的套組標頭'];
+same( '翻譯編輯器預覽也拆開：店家點得到單獨的組合名稱', $run( str_replace( '%s', $zh, $html ) ), str_replace( '%s', $en, $html ) );
+unset( $_REQUEST['trp-edit-translation'] );
+$query->dict = [ 'en_US' => [ '套組優惠：花語三件組' => 'Flower set deal', '優惠券：夏季優惠' => 'Code: 夏季優惠' ] ];
+$kept        = $cell( 'ys-ec-cart-discount-label', '套組優惠：花語三件組' ) . $cell( 'ys-ec-summary-label', '優惠券：夏季優惠' );
+same( '店家以前填過整句譯文的：不拆，留給 TranslatePress 用店家的', $run( $kept ), $kept );
+$query->dict = [ 'en_US' => [] ];
+$other       = '<p>【套組】花語三件組 × 1 組</p><span class="price">優惠券：請看說明</span><p><strong>優惠碼：請看公告</strong></p>' . $cell( 'ys-ec-summary-label', '注意事項：請先閱讀' ) . $cell( 'my-ys-ec-summary-label', '折扣：請看公告' );
+same( '店家自己寫的同樣幾個字、不是這幾種句型的：不動', $run( $other ), $other );
+$query       = ystp_request( 'en_US', '/en/', [ 'default-language' => 'en_US', 'publish-languages' => [ 'en_US', 'zh_TW' ] ], YSTP_BOOT );
+same( '預設語言是英文：不動', $run( $kept ), $kept );
+$query       = ystp_request( 'ja', '/ja/', [], YSTP_BOOT );
+same( '日文頁：不動', $run( $kept ), $kept );
+// 訂閱結帳：第一次打開是兩個 __()，用 REST 重畫時接成同一段字
+$query       = ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
+same( '訂閱每期金額的說明', [ ystp_lookup( $query, [ '商品 $500 ＋ 運費 $100' ] ), $run( '<small class="ys-ec-x">' . $gt( '商品' ) . ' $500 ' . $gt( '＋ 運費', 6 ) . ' $100</small>' ) ], [ [ '商品 $500 ＋ 運費 $100' => 'Product $500 + Shipping $100' ], '<small class="ys-ec-x">' . $gt( 'Product' ) . ' $500 ' . $gt( '+ Shipping', 6 ) . ' $100</small>' ] );
+
 echo "\n== 7. 節點清單（圖片替代文字、表格標題等） ==\n";
 $query     = ystp_request( 'en_US', '/en/', [], YSTP_BOOT );
 $accessors = apply_filters( 'trp_node_accessors', [ 'text' => [ 'accessor' => 'outertext', 'attribute' => false ] ] );
@@ -284,6 +353,9 @@ t( '翻譯編輯器預覽不登記 alt（避免蓋掉 TranslatePress 的圖片�
 unset( $_REQUEST['trp-edit-translation'] );
 $accessors = apply_filters( 'trp_node_accessors', [ 'image_alt' => [ 'selector' => 'img[alt]', 'accessor' => 'alt', 'attribute' => true ] ] );
 same( '已經登記過所有圖片的 alt（SEO 模組設定）時不重複登記', count( array_filter( $accessors, static fn( $a ) => 'alt' === $a['accessor'] ) ), 1 );
+$own       = [ 'my_alt' => [ 'selector' => '.my-gallery img[alt]', 'accessor' => 'alt', 'attribute' => true ] ];
+$accessors = apply_filters( 'trp_node_accessors', $own );
+same( '網站自己登記了某些圖片的 alt：照樣加上 YS CART 的，網站自己的不動', [ $accessors['my_alt'] ?? null, $accessors['ys_ec_alt']['selector'] ?? null ], [ $own['my_alt'], '[class*="ys-ec-"] img[alt], img[class*="ys-ec-"][alt]' ] );
 
 echo "\n== 8. 真正的 TranslatePress 頁面 ==\n";
 if ( ! $GLOBALS['ystp_has_tp'] ) {
@@ -320,6 +392,14 @@ if ( ! $GLOBALS['ystp_has_tp'] ) {
     t( '沒有殘留 TranslatePress 標記', ! str_contains( $out, '<trp-gettext' ) && ! str_contains( $out, 'data-trpgettextoriginal' ) && ! str_contains( $out, '#!trp' ), $out );
     t( '內建有英文的字不寫進字串表，沒有英文的照收', ! in_array( '結帳', $query->inserted, true ) && ! in_array( '共 2 筆', $query->inserted, true ) && in_array( '加入我們', $query->inserted, true ), implode( '、', $query->inserted ) );
 
+    // 網站自己登記了一部分圖片的 alt：YS CART 的圖片照翻；兩邊都認得的那一張只換一次
+    $images      = '<html><body><div class="ys-ec-product-card"><img src="/ring.jpg" alt="Ring"><img class="ys-ec-thumb" src="/ear.jpg" alt="經典耳環"></div><div class="my-gallery"><img src="/m.jpg" alt="店家公告"></div></body></html>';
+    $query       = ystp_request( 'en_US', '/en/shop/', [], YSTP_BOOT );
+    $query->dict = [ 'en_US' => [ 'Ring' => 'Ring Set', '經典耳環' => 'Classic earrings', '店家公告' => 'Notice from us' ] ];
+    add_filter( 'trp_node_accessors', static fn( $list ) => $list + [ 'my_alt' => [ 'selector' => '.ys-ec-product-card img[src="/ring.jpg"], .my-gallery img[alt]', 'accessor' => 'alt', 'attribute' => true ] ] );
+    preg_match_all( '/ alt="([^"]*)"/', (string) TRP_Translate_Press::get_trp_instance()->get_component( 'translation_render' )->translate_page( $images ), $found );
+    same( '網站自己登記了 alt：三張圖都翻好，兩邊都認得的只換一次', $found[1], [ 'Ring Set', 'Classic earrings', 'Notice from us' ] );
+
     // 選項列：第一次輸出就是英文；英文與顧客填的字都不會變成新的譯文列
     $cart        = '<html><body><div class="ys-ec-cart-item"><span class="ys-ec-cart-item-trial" data-ys-ec-cart-option-line>大杯：' . $m( '每組 原味 ×2' ) . '</span><span class="ys-ec-cart-item-trial" data-ys-ec-cart-option-line>大杯：' . $m( '每組 香草 ×2' ) . '</span>'
         . '<span hidden data-ys-flavor-kit-lines="' . htmlspecialchars( (string) json_encode( [ [ '大杯：原味 ×2' ], [ '大杯：' . $m( '每組 原味 ×2' ) ] ], JSON_UNESCAPED_UNICODE ), ENT_QUOTES, 'UTF-8' ) . '"></span></div></body></html>';
@@ -331,6 +411,26 @@ if ( ! $GLOBALS['ystp_has_tp'] ) {
     preg_match( '/data-ys-flavor-kit-lines="([^"]*)"/', $out, $found );
     same( '選項列：腳本用的寫法', json_decode( html_entity_decode( $found[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8' ), true ), [ [ 'Large cup: Original × 2' ], [ 'Large cup: Original × 2 per set' ] ] );
     same( '選項列：英文沒有收進字串表；沒有譯文的整列照收，店家可以自己填', $query->inserted, [ '大杯：每組 香草 ×2' ] );
+
+    // 套組標頭、折扣列名稱：固定字英文、組合名稱自己一筆；優惠碼照原字，不收進字串表
+    $bundle = '<html><body><ul><li><span class="ys-ec-ty-item__meta" data-ys-ec-ty-combo>【套組】花語 &amp; 香氛 × 2 組　套組價 $2,990（省 $370）</span></li><li><span data-ys-ec-ty-combo>【套組】組合商品 × 1 組　套組價 $990（省 $10）</span></li></ul>'
+        . '<div class="ys-ec-ty-summary"><span class="ys-ec-ty-summary__label">套組優惠：花語 &amp; 香氛</span><span class="ys-ec-ty-summary__label">優惠券折扣（夏季 優惠）</span></div>'
+        . '<span class="ys-ec-cart-combo-title">' . $m( '【套組】花語 &amp; 香氛' ) . '</span></body></html>';
+    $shown  = static fn( string $out ): array => array_map( static fn( string $s ): string => trim( strip_tags( $s ) ), preg_match_all( '~<span[^>]*>(.*?)</span>~s', $out, $all ) ? $all[1] : [] );
+    foreach ( [ '沒有譯文' => [ [], '花語 &amp; 香氛' ], '店家填了組合名稱' => [ [ '花語 &amp; 香氛' => 'Flowers &amp; scents' ], 'Flowers &amp; scents' ] ] as $title => [ $dict, $name ] ) {
+        $query       = ystp_request( 'en_US', '/en/order-received/', [], YSTP_BOOT );
+        $query->dict = [ 'en_US' => $dict ];
+        $out         = (string) TRP_Translate_Press::get_trp_instance()->get_component( 'translation_render' )->translate_page( $bundle );
+        same( "套組標頭與折扣名稱（{$title}）", $shown( $out ), [ "[Bundle] {$name} × 2 sets, bundle price \$2,990 (save \$370)", '[Bundle] Bundle × 1 set, bundle price $990 (save $10)', "Bundle discount: {$name}", 'Coupon discount (夏季 優惠)', "[Bundle] {$name}" ] );
+        same( "套組標頭與折扣名稱（{$title}）：字串表只收單獨的組合名稱", array_values( array_unique( $query->inserted ) ), [] === $dict ? [ '花語 &amp; 香氛' ] : [] );
+        t( "套組標頭與折扣名稱（{$title}）：沒有殘留標記", ! str_contains( $out, 'trp-wrap' ) && ! str_contains( $out, 'trp-gettext' ), $out );
+    }
+    $query = ystp_request( 'en_US', '/en/order-received/', [], YSTP_BOOT );
+    $_REQUEST['trp-edit-translation'] = 'preview';
+    $GLOBALS['ystp_caps']             = [ 'manage_options' ];
+    $out   = (string) TRP_Translate_Press::get_trp_instance()->get_component( 'translation_render' )->translate_page( $bundle );
+    t( '翻譯編輯器：單獨的組合名稱收進字串表，才點得到', in_array( '花語 &amp; 香氛', $query->inserted, true ) && [] === preg_grep( '/套組|優惠券/u', $query->inserted ), implode( '、', $query->inserted ) . "\n" . $out );
+    unset( $_REQUEST['trp-edit-translation'] );
 
     // 號碼與複製鈕：外層與按鈕的 aria-label 都是 __() 的句子，號碼標成不翻譯
     $copy        = '<span class="ys-ec-copy-number"><span class="ys-ec-copy-number__value" data-no-translation>EC1024</span><button type="button" class="ys-ec-ty-copy-btn" data-copy-text="EC1024" data-no-translation-aria-label aria-label="' . esc_attr( $m( '複製物流單號 EC1024' ) ) . '"><span class="ys-ec-ty-copy-btn__label">複製</span></button></span>';

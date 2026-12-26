@@ -109,10 +109,10 @@ Packs::reset();
 $GLOBALS['wpdb']       = new YSTP_ImpactDb();
 $GLOBALS['wpdb']->rows = [
     'dictionary_zh_tw' => [ [ '購物車', 'My basket', 2 ], [ '會員中心', 'My Account', 1 ], [ '搜尋', '', 0 ], [ '載入中…', 'Please wait', 2 ] ],
-    'gettext'          => [ [ '結帳', 'Pay', 1, 'ys-cart' ], [ '購物車', 'Cart', 2, 'ys-cart' ], [ '搜尋', 'Find', 2, 'other' ], [ '共 %d 件', '%d items', 2, 'ys-cart' ] ],
+    'gettext'          => [ [ '結帳', 'Checkout', 3, 'ys-cart' ], [ '結帳', 'Pay', 1, 'ys-cart' ], [ '購物車', 'Cart', 2, 'ys-cart' ], [ '搜尋', 'Find', 2, 'other' ], [ '共 %d 件', '%d items', 2, 'ys-cart' ] ],
 ];
 same( '有內建譯文的語言', Packs::languages(), [ 'en_US' ] );
-same( '全部 6 句：站上有 4 句（一般字串或 Gettext 任一個有就算，寫法只差省略號的不算）、寫法不同 2 句、其中人工核可 1 句', Impact::for_language( 'en_US' ), [ 'total' => 6, 'store' => 4, 'different' => 2, 'reviewed' => 1 ] );
+same( '全部 6 句：站上有 4 句（一般字串或 Gettext 任一個有就算，寫法只差省略號的不算）、寫法不同 2 句、其中人工核可 1 句；和舊匯入檔相同的 Gettext 2 句', Impact::for_language( 'en_US' ), [ 'total' => 6, 'store' => 4, 'different' => 2, 'reviewed' => 1, 'imported' => 2 ] );
 same( '沒有內建譯文的語言', Impact::for_language( 'ja' ), null );
 ystp_request( 'zh_TW', '/wp-admin/admin.php', [ 'default-language' => 'en_US' ], [] );
 Packs::reset();

@@ -17,6 +17,8 @@
  * - RESPONSE：YS CART 的 REST 回應。中文少的句型（例「加入%s」），代入值要有譯文才算
  * - PAGE：整頁文字，分不出來源。中文少的句型只認代入值是數字、金額、日期、括號裡或 # 後面的代碼，或店家在 TranslatePress
  *   翻過的名稱（「」包住的，或三個字以上）；中文多的句型，代入值是中文時要有譯文才算
+ * - LABEL：YS CART 用固定字接上名稱或優惠碼的欄位（套組標頭、折扣列名稱；呼叫的一方已經認出是哪個欄位）。只比 LABELS 這幾種句型，
+ *   名稱不查、不翻，在結果裡以 SEPARATOR 隔開，由呼叫的一方交給 TranslatePress
  *
  * 只有標點、沒有中文的句型（「%1$s：%2$s」「%1$s ×%2$d」）用來拆口味清單這類「名稱：內容」：中文的代入值全部有譯文才算，整頁文字不比。
  *
@@ -35,6 +37,36 @@ class YSTPAddonsBuiltinPack {
     public const CODE     = 'code';
     public const RESPONSE = 'response';
     public const PAGE     = 'page';
+    public const LABEL    = 'label';
+
+    /** LABEL 的結果依序是固定字、名稱、固定字，中間用這個字元隔開（私用區，頁面文字不會有）；沒有名稱時後兩段是空的 */
+    public const SEPARATOR = "\u{E000}";
+
+    /**
+     * LABEL 認的句型 => 放名稱的佔位符；空字串＝代入的是優惠碼（顧客要照著輸入，一律照原字，和固定字併成一段）
+     */
+    private const LABELS = [
+        '【套組】%s'                                      => '1',
+        '【套組】%1$s × %2$d 組'                          => '1',
+        '【套組】%1$s × %2$d 組　套組價 %3$s（省 %4$s）'     => '1',
+        '【一起購買】%1$s × %2$d 組'                      => '1',
+        '【一起購買】%1$s × %2$d 組　套組價 %3$s（省 %4$s）' => '1',
+        '【連動組合】%s'                                  => '1',
+        '【連動組合】%1$s　省 %2$s'                       => '1',
+        '套組優惠：%s'                                    => '1',
+        '優惠促銷：%s'                                    => '1',
+        '會員折扣：%s'                                    => '1',
+        '折扣：%s'                                        => '1',
+        '免運：%s'                                        => '1',
+        '優惠券：%s'                                      => '',
+        '免運券：%s'                                      => '',
+        '免運優惠券：%s'                                  => '',
+        '優惠券免運：%s'                                  => '',
+        '優惠碼：%s'                                      => '',
+        '優惠碼（%s）'                                    => '',
+        '優惠券折扣（%s）'                                => '',
+        '免運費（%s）'                                    => '',
+    ];
 
     /** 單數與複數譯文的分隔 */
     private const PLURAL = ' || ';
@@ -75,6 +107,10 @@ class YSTPAddonsBuiltinPack {
     /** 數字、金額、日期、百分比 */
     private const NUMERIC = '/^(?:NT\$|US\$|HK\$|[\d\s.,:\/~%+×\-()$€£¥])*\d(?:[\d\s.,:\/~%+×\-()])*$/u';
 
+    /** 句子裡金額前的「$」（US$、NT$ 的不算）、「NT$」：YS CART 3.0.7 起在翻譯頁把整句的「$」換成「NT$」 */
+    private const DOLLAR    = '/(?<![A-Za-z$])\$(?=[%\d{])/';
+    private const NT_DOLLAR = '/(?<![A-Za-z$])NT\$(?=[%\d{])/';
+
     /** 括號裡、# 後面，或「優惠券：」「免運券：」後面的代碼（優惠碼、訂單編號） */
     private const CODE_VALUE = '/^[A-Za-z0-9][A-Za-z0-9_\-]*$/';
 
@@ -93,7 +129,7 @@ class YSTPAddonsBuiltinPack {
     /** @var array<string, string>|null 中間有換行或連續空白的原文：收斂後的寫法 => 原文 */
     private ?array $collapsed = null;
 
-    /** @var list<array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int, original: string}>|null 句型，字多的在前 */
+    /** @var list<array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int, original: string, nt: bool}>|null 句型，字多的在前 */
     private ?array $patterns = null;
 
     /**
@@ -111,17 +147,31 @@ class YSTPAddonsBuiltinPack {
     }
 
     /**
+     * 金額前的「$」換成「NT$」
+     */
+    public static function with_nt( string $text ): string {
+        return (string) preg_replace( self::DOLLAR, 'NT$0', $text );
+    }
+
+    /**
+     * 金額前的「NT$」換回「$」：收錄的句子與店家以前填的譯文都是用「$」對的
+     */
+    public static function without_nt( string $text ): string {
+        return (string) preg_replace( self::NT_DOLLAR, '$', $text );
+    }
+
+    /**
      * 一段文字的內建譯文；沒有收錄回 null
      *
      * @param string        $text  原文
-     * @param string        $mode  CODE、RESPONSE、PAGE（見檔頭）
+     * @param string        $mode  CODE、RESPONSE、PAGE、LABEL（見檔頭）
      * @param callable|null $names function( string $value ): ?string 代入值在店家字串表的譯文
      */
     public function translate( string $text, string $mode, ?callable $names = null ): ?string {
         if ( '' === $text || strlen( $text ) > self::MAX_LENGTH || ! self::has_chinese( $text ) ) {
             return null;
         }
-        return $this->whole( $text, $mode, $names, 0 );
+        return self::LABEL === $mode ? $this->label( $text ) : $this->whole( $text, $mode, $names, 0 );
     }
 
     /**
@@ -159,6 +209,55 @@ class YSTPAddonsBuiltinPack {
         return $out;
     }
 
+    /**
+     * 收錄的句型裡，這段文字對得上的那一句與代入值，例：「共 3 件」→ [ '共 %d 件', [ '3' ] ]；整句就是收錄的原文、或沒有對得上的時回 null。
+     * 只認 sprintf 的佔位符（%s、%1$d）；代入值照句型裡出現的先後
+     *
+     * @return array{0: string, 1: list<string>}|null
+     */
+    public function template( string $text ): ?array {
+        if ( isset( $this->strings[ $text ] ) || strlen( $text ) > self::MAX_LENGTH || ! self::has_chinese( $text ) ) {
+            return null;
+        }
+        $flat = (string) preg_replace( '/\s+/u', ' ', $text );
+        foreach ( $this->patterns() as $pattern ) {
+            if ( $pattern['han'] > 0 && false === strpos( $pattern['original'], '{' ) && ( '' === $pattern['probe'] || false !== strpos( $flat, $pattern['probe'] ) ) && 1 === preg_match( self::spaced( $pattern['regex'] ), $text, $m ) ) {
+                return [ $pattern['original'], array_slice( $m, 1 ) ];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * LABEL：固定字換成譯文，名稱原樣隔開；不是 LABELS 的句型時回 null
+     */
+    private function label( string $text ): ?string {
+        foreach ( $this->patterns() as $pattern ) {
+            $name = self::LABELS[ $pattern['original'] ] ?? null;
+            if ( null === $name || 1 !== preg_match( self::spaced( $pattern['regex'] ), $text, $m ) ) {
+                continue;
+            }
+            // 整句另外收錄的（會員折扣：會員等級折扣）照整句
+            if ( isset( $this->strings[ $text ] ) ) {
+                return $this->plural_of( $text ) . self::SEPARATOR . self::SEPARATOR;
+            }
+            $values = array_combine( $pattern['keys'], array_slice( $m, 1 ) );
+            if ( '' === $name ) {
+                return $this->fill( $pattern, $m, $values ) . self::SEPARATOR . self::SEPARATOR;
+            }
+            $values[ $name ] = self::SEPARATOR . $values[ $name ] . self::SEPARATOR;
+            return $this->fill( $pattern, $m, $values );
+        }
+        return null;
+    }
+
+    /**
+     * 比對樣式的空白已經收斂成一個半形空白；換成任何空白都算，沒收斂過的文字就能直接比，代入值保持原字
+     */
+    private static function spaced( string $regex ): string {
+        return str_replace( ' ', '\s+', $regex );
+    }
+
     private function whole( string $text, string $mode, ?callable $names, int $depth ): ?string {
         $exact = $this->exact( $text, $mode );
         if ( null !== $exact ) {
@@ -177,9 +276,14 @@ class YSTPAddonsBuiltinPack {
     }
 
     /**
-     * 整段相同
+     * 整段相同；金額寫「NT$」的，和收錄的「$」是同一句
      */
     private function exact( string $text, string $mode ): ?string {
+        $plain = isset( $this->strings[ $text ] ) ? $text : self::without_nt( $text );
+        if ( $plain !== $text ) {
+            $found = isset( $this->strings[ $plain ] ) ? $this->exact( $plain, $mode ) : null;
+            return null === $found ? null : self::with_nt( $found );
+        }
         if ( ! isset( $this->strings[ $text ] )
             || ( self::PAGE === $mode && ( isset( self::CODE_ONLY[ $text ] ) || 1 !== preg_match( '/[' . self::HAN . ']/u', $text ) ) ) ) {
             return null;
@@ -386,12 +490,13 @@ class YSTPAddonsBuiltinPack {
     /**
      * 把代入值放進譯文
      *
-     * @param array{keys: list<string>, original: string} $pattern
-     * @param array<int, string>                          $matches 比對到的原值
-     * @param array<string, string>                       $values  佔位符 => 譯文裡的寫法
+     * @param array{keys: list<string>, original: string, nt: bool} $pattern
+     * @param array<int, string>                                    $matches 比對到的原值
+     * @param array<string, string>                                 $values  佔位符 => 譯文裡的寫法
      */
     private function fill( array $pattern, array $matches, array $values ): string {
-        $forms = explode( self::PLURAL, $this->strings[ $pattern['original'] ] );
+        $words = $this->strings[ $pattern['original'] ];
+        $forms = explode( self::PLURAL, $pattern['nt'] ? self::with_nt( $words ) : $words );
         if ( count( $forms ) > 1 ) {
             $count = null;
             foreach ( $pattern['keys'] as $i => $key ) {
@@ -421,8 +526,9 @@ class YSTPAddonsBuiltinPack {
     /**
      * 有佔位符的原文編成比對樣式（用到時才編一次）；佔位符以外字多的在前，一樣多時 %d 在 %s 前。
      * 只有標點的排最後，沒有數量的在前、短的在前：「大杯：每組 原味 ×2」先拆「：」再拆數量，「大杯：起司（季節限定）」先拆「：」再拆括號
+     * 有金額的句子多一份「NT$」的寫法
      *
-     * @return list<array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int, original: string}>
+     * @return list<array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int, original: string, nt: bool}>
      */
     private function patterns(): array {
         if ( null !== $this->patterns ) {
@@ -430,9 +536,12 @@ class YSTPAddonsBuiltinPack {
         }
         $list = [];
         foreach ( $this->strings as $original => $unused ) {
-            $compiled = $this->compile( (string) $original );
-            if ( null !== $compiled ) {
-                $list[] = $compiled;
+            $original = (string) $original;
+            foreach ( array_unique( [ $original, self::with_nt( $original ) ] ) as $written ) {
+                $compiled = $this->compile( $written );
+                if ( null !== $compiled ) {
+                    $list[] = [ 'original' => $original, 'nt' => $written !== $original ] + $compiled;
+                }
             }
         }
         $order = static fn( array $p ): array => $p['han'] > 0 ? [ 1, $p['length'], $p['digits'] ] : [ 0, -$p['digits'], -$p['length'] ];
@@ -443,7 +552,7 @@ class YSTPAddonsBuiltinPack {
     /**
      * 一句有佔位符的原文；沒有代入值、或佔位符以外只有空白與英數字時回 null
      *
-     * @return array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int, original: string}|null
+     * @return array{regex: string, probe: string, keys: list<string>, enclosed: list<bool>, han: int, length: int, digits: int}|null
      */
     private function compile( string $original ): ?array {
         $text = trim( (string) preg_replace( '/\s+/u', ' ', $original ) );
@@ -509,7 +618,6 @@ class YSTPAddonsBuiltinPack {
             'han'      => $han,
             'length'   => strlen( $all ),
             'digits'   => substr_count( $regex, '(-?\d' ),
-            'original' => $original,
         ];
     }
 }

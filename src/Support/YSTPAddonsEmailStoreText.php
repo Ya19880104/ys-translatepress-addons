@@ -3,7 +3,7 @@
  * YS CART 英文顧客信的店家文字譯文
  *
  * YS CART 寄給顧客、而且訂單語言不是站台語言時，信裡的店家文字（商品名、付款方式名稱、運送方式名稱、
- * 商品的預計出貨說明、會員等級名稱、組合購與加價購的選項小字、贈品說明、繳費銀行名稱、取貨門市名稱等）
+ * 商品的預計出貨說明、會員等級名稱、組合購與加價購的選項小字、贈品說明、繳費銀行名稱、取貨門市名稱、折扣列的組合與活動名稱等）
  * 會先經過 ys_ec_email_store_text 濾器（$text, $context, $locale, $order_id）。這些字在頁面上由
  * TranslatePress 的一般字串翻譯；信件不經過 TranslatePress，所以本類別到 TranslatePress
  * 字串表（站台語言 → $locale 的一般字串表）查同一筆譯文：
@@ -16,6 +16,12 @@
  * - 同一張訂單第一次查商品名或預計出貨說明時，把這張訂單所有商品名與規格名稱一起查（一次查詢）；
  *   查過的字在同一個請求內不再查
  * - 出錯時回原值，不擋寄信
+ *
+ * 選項列（item_option，例：原味 ×2、藍莓 ×2）字串表沒有整段的譯文時，照頁面上同一列的拆法：固定字用內建英文，
+ * 名稱用字串表的譯文；有一個名稱沒有譯文就整段照原字。
+ *
+ * 品項表的組合標頭（例：[Bundle] 花語三件組 × 1 set）YS CART 不送濾器，寄出時（wp_mail）才把組合名稱換成同一張字串表的譯文；
+ * 名稱取自訂單項目記下的組合，標頭以外的地方不動。
  *
  * @package YangSheep\TPAddons\Support
  * @since   0.18.5
@@ -37,6 +43,7 @@ class YSTPAddonsEmailStoreText {
      * - preorder_display_text：商品的預計出貨說明；tier_name：會員等級名稱
      * - item_option：組合購與加價購的選項小字；gift_note：贈品說明
      * - bank_name：繳費銀行名稱；pickup_store：取貨門市名稱
+     * - discount_name：折扣列的組合與活動名稱
      *
      * download_filename（下載檔名）不翻：顧客下載時存下來的檔名是原檔名（YS CART 下載端點以原檔名送出），
      * 信裡改成譯文，顧客對不到實際拿到的檔案。另外檔名常含副檔名、版本號，字串表裡的機器翻譯會連這些一起改。
@@ -52,10 +59,14 @@ class YSTPAddonsEmailStoreText {
         'gift_note',
         'bank_name',
         'pickup_store',
+        'discount_name',
     ];
 
     /** 同一張訂單第一次查到時，把整張訂單的商品名與規格名稱一起查的 $context */
     private const ORDER_CONTEXTS = [ 'product_name', 'preorder_display_text' ];
+
+    /** 可以拆開翻的 $context：選項列的標籤與內容 */
+    private const OPTION_CONTEXT = 'item_option';
 
     /** TranslatePress 的狀態：機器翻譯、人工核可（取不到元件常數時用） */
     private const STATUS_MACHINE = 1;
@@ -69,6 +80,12 @@ class YSTPAddonsEmailStoreText {
 
     /** YS CART 的訂單模型（取同一張訂單的商品名） */
     private const ORDER_MODEL = '\\YangSheep\\Ecommerce\\Models\\YSOrder';
+
+    /** YS CART 英文信品項表的組合標頭：「[Bundle] 」接名稱，後面是組數、金額或結尾 */
+    private const COMBO_HEAD = '~(?<=>)(\[(?:Bundle|Buy together|Linked set)\] )(%s)(?=(?: × \d+ sets?)?(?: · |</))~u';
+
+    /** @var array<string, string> 這個請求裡英文訂單信的組合名稱 => 字串表 */
+    private array $combos = [];
 
     /** @var array<string, array<string, string|false>> 字串表 => 原文 => 譯文（false＝沒有譯文） */
     private array $cache = [];
@@ -84,6 +101,8 @@ class YSTPAddonsEmailStoreText {
      */
     public function boot(): void {
         add_filter( self::FILTER, [ $this, 'translate' ], 10, 4 );
+        // 0：排在 TranslatePress 翻信（1）之前
+        add_filter( 'wp_mail', [ $this, 'translate_combo_heads' ], 0 );
     }
 
     /**
@@ -106,27 +125,83 @@ class YSTPAddonsEmailStoreText {
                 return $text;
             }
 
-            $keys = $this->lookup_keys( $text );
-            $want = $keys;
+            $want = $this->lookup_keys( $text );
             if ( in_array( $context, self::ORDER_CONTEXTS, true ) && is_numeric( $order_id ) && (int) $order_id > 0 ) {
                 $want = array_merge( $want, $this->order_item_keys( $table, (int) $order_id ) );
             }
             $this->fetch( $table, $want );
 
-            foreach ( $keys as $key ) {
-                $hit = $this->cache[ $table ][ $key ] ?? false;
-                if ( is_string( $hit ) ) {
-                    $plain = $this->plain_text( $hit );
-                    if ( '' !== $plain ) {
-                        return $plain;
-                    }
-                }
-            }
+            return $this->found( $table, $text )
+                ?? ( self::OPTION_CONTEXT === $context ? $this->option_text( $table, $text, $locale ) : null )
+                ?? $text;
         } catch ( \Throwable $e ) {
             return $text;
         }
+    }
 
-        return $text;
+    /**
+     * wp_mail：英文訂單信品項表的組合標頭，名稱換成譯文（沒有譯文的照原字）
+     *
+     * @param mixed $args wp_mail 的參數
+     * @return mixed
+     */
+    public function translate_combo_heads( $args ) {
+        if ( [] === $this->combos || ! is_array( $args ) || ! is_string( $args['message'] ?? null ) || ! str_contains( $args['message'], '>[' ) ) {
+            return $args;
+        }
+        try {
+            $names = [];
+            foreach ( $this->combos as $title => $table ) {
+                $title = (string) $title;
+                $this->fetch( $table, $this->lookup_keys( $title ) );
+                $found = $this->found( $table, $title );
+                if ( null !== $found ) {
+                    $names[ self::mail_text( $title ) ] = self::mail_text( $found );
+                }
+            }
+            if ( [] !== $names ) {
+                $pattern         = implode( '|', array_map( static fn( $name ): string => preg_quote( (string) $name, '~' ), array_keys( $names ) ) );
+                $args['message'] = preg_replace_callback( str_replace( '%s', $pattern, self::COMBO_HEAD ), static fn( array $m ): string => $m[1] . $names[ $m[2] ], $args['message'] ) ?? $args['message'];
+            }
+        } catch ( \Throwable $e ) {
+            return $args;
+        }
+        return $args;
+    }
+
+    /**
+     * 選項列的標籤或內容，照內建譯文的句型拆開翻；有一段中文沒有譯文、或這個語言沒有內建譯文時回 null
+     */
+    private function option_text( string $table, string $text, string $locale ): ?string {
+        $pack = YSTPAddonsBuiltinPack::has_chinese( $text ) && [] !== YSTPAddonsBuiltinPacks::domains( $locale ) ? YSTPAddonsBuiltinPacks::for_language( $locale ) : null;
+        if ( null === $pack ) {
+            return null;
+        }
+        // 先走一遍收集要查的名稱，一次查完再換字
+        $want = [];
+        $pack->translate( $text, YSTPAddonsBuiltinPack::RESPONSE, function ( string $name ) use ( &$want ): ?string {
+            array_push( $want, ...$this->lookup_keys( $name ) );
+            return null;
+        } );
+        $this->fetch( $table, $want );
+        return $pack->translate( $text, YSTPAddonsBuiltinPack::RESPONSE, fn( string $name ): ?string => $this->found( $table, $name ) );
+    }
+
+    /** YS CART 信件內文的跳脫寫法 */
+    private static function mail_text( string $text ): string {
+        return htmlspecialchars( $text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8', false );
+    }
+
+    /** 已經查過的字的譯文（純文字）；沒有譯文回 null */
+    private function found( string $table, string $text ): ?string {
+        foreach ( $this->lookup_keys( $text ) as $key ) {
+            $hit   = $this->cache[ $table ][ $key ] ?? false;
+            $plain = is_string( $hit ) ? $this->plain_text( $hit ) : '';
+            if ( '' !== $plain ) {
+                return $plain;
+            }
+        }
+        return null;
     }
 
     /**
@@ -187,7 +262,7 @@ class YSTPAddonsEmailStoreText {
     }
 
     /**
-     * 同一張訂單的商品名與規格名稱（只在這張訂單第一次查商品名時取；取不到回空陣列）
+     * 同一張訂單的商品名、規格名稱與組合名稱（只在這張訂單第一次查商品名時取；取不到回空陣列）
      *
      * @return list<string>
      */
@@ -219,8 +294,21 @@ class YSTPAddonsEmailStoreText {
                     $keys = array_merge( $keys, $this->lookup_keys( $name ) );
                 }
             }
+            $combo = $this->combo_title( $item );
+            if ( '' !== $combo ) {
+                $this->combos[ $combo ] = $table;
+                $keys                   = array_merge( $keys, $this->lookup_keys( $combo ) );
+            }
         }
         return $keys;
+    }
+
+    /** 訂單項目下單時記的組合名稱（meta.combo.title，meta 是 JSON 字串或陣列）；不是組合時是空字串 */
+    private function combo_title( object $item ): string {
+        $meta  = $item->meta ?? null;
+        $meta  = is_string( $meta ) ? json_decode( $meta, true ) : $meta;
+        $title = is_array( $meta ) && is_array( $meta['combo'] ?? null ) ? ( $meta['combo']['title'] ?? '' ) : '';
+        return is_string( $title ) ? trim( $title ) : '';
     }
 
     /**

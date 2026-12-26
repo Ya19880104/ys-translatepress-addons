@@ -188,6 +188,26 @@ add_filter( 'trp_get_existing_translations', static function ( $dictionary, $sql
 $html = $render( $page( '<p>電話 0912-345-678</p>' ) );
 t( 'TranslatePress「相似字串共用譯文」找到別人的電話：不套用', false === strpos( $html, '0912-345-679' ), $html );
 
+echo "\n== 2b. 只有金額的字 ==\n";
+$prices         = '<p>NT$990</p><p>NT$990 ~ NT$1,200</p><p>−NT$110</p><p>+NT$50</p><p>−$110</p><p>NT$1,800&nbsp;&ndash;&nbsp;NT$2,000</p><p>NT$480 – NT$990</p><p>-NT$100</p><p>NT$ 100</p><p>US$20</p><p>USD 12.50</p><p>TWD 990</p>';
+[ $query, $mt ] = $request( null, [ Personal::class, Rest::class, Builtin::class ], true );
+$words = '<p>金屬手環 NT$990</p><p>US$20 coupon</p><p>免運 NT$60</p><p>Size 12</p>';
+$render( $page( $prices . $words ) );
+same( '不送去自動翻譯，其他的字照常', array_values( array_diff( $mt->sent, [ 'x' ] ) ), [ '金屬手環 NT$990', 'US$20 coupon', '免運 NT$60', 'Size 12' ] );
+[ $query ] = $request( null );
+$html      = $render( $page( $prices . $words ) );
+same( '也不存', $saved( $query ), [ 'Size 12', 'US$20 coupon', '免運 NT$60', '金屬手環 NT$990' ] );
+t( '照原文顯示', false !== strpos( $html, '<p>NT$990</p><p>NT$990 ~ NT$1,200</p><p>−NT$110</p><p>+NT$50</p><p>−$110</p>' ), $html );
+[ $query, $mt ] = $request( null, [ Personal::class, Rest::class, Builtin::class ], true );
+$query->dict    = $rows = [ 'en_US' => [ 'NT$990' => 'TWD 990', 'NT$480' => [ '', 0 ] ] ];
+$html           = $render( $page( '<p>NT$990</p><p>NT$480</p><p>NT$60</p>' ) );
+t( '店家填過譯文的照用', false !== strpos( $html, '<p>TWD 990</p><p>NT$480</p><p>NT$60</p>' ), $html );
+same( '以前收進去、還沒翻的列：不動、也不再送去翻譯', [ $query->dict['en_US']['NT$480'], array_values( array_diff( $mt->sent, [ 'x' ] ) ) ], [ [ '', 0 ], [] ] );
+[ $query ] = $request( null );
+add_filter( 'ys_tp_personal_data_guard', '__return_false' );
+$render( $page( '<p>NT$990</p>' ) );
+same( '關掉顧客資料保護時也一樣', $saved( $query ), [] );
+
 echo "\n== 3. 信件、動態內容、REST ==\n";
 /** 與 TranslatePress 相同：wp_mail 順位 1，主旨與內容各翻一次 */
 $mail = static function ( $to, string $subject, string $message ) use ( $render ): array {

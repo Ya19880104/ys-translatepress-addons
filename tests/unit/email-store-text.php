@@ -29,6 +29,7 @@ foreach ( array_slice( $argv ?? [], 1 ) as $ystp_e_arg ) {
 
 define( 'ABSPATH', rtrim( str_replace( '\\', '/', sys_get_temp_dir() ), '/' ) . '/ystp-unit-no-such-root/' );
 define( 'YS_ECOMMERCE_TABLE_PREFIX', 'ys_ec_' );
+define( 'YS_TP_PLUGIN_DIR', str_replace( '\\', '/', dirname( __DIR__, 2 ) ) . '/' );
 
 /* ───────────── 測試工具 ───────────── */
 
@@ -273,6 +274,8 @@ function ystp_e_dictionary(): array {
         [ 'original' => '台新銀行', 'translated' => 'Taishin Bank', 'status' => 1 ],
         [ 'original' => '台北車站門市', 'translated' => 'Taipei Station store', 'status' => 2 ],
         [ 'original' => '相似選項', 'translated' => 'Similar option', 'status' => 3 ],
+        [ 'original' => '花語 &amp; 三件組（耳環＋項鍊）', 'translated' => 'Flower &amp; Trio Set', 'status' => 2 ],
+        [ 'original' => '花語', 'translated' => 'Flower', 'status' => 2 ],
         [ 'original' => '使用手冊.pdf', 'translated' => 'User manual.pdf', 'status' => 1 ],
     ];
 }
@@ -335,7 +338,7 @@ t( '預設語言的說明：原樣回傳、不查字串表', '預計 3 月中出
 /* ═════════════ B3. 其他店家文字、下載檔名 ═════════════ */
 
 echo "\n== B3. 其他店家文字的 context（查法同商品名）、下載檔名不翻 ==\n";
-t( '會處理的 context：YS CART 送來的清單去掉 download_filename', [ 'product_name', 'payment_method_title', 'shipping_method_title', 'preorder_display_text', 'tier_name', 'item_option', 'gift_note', 'bank_name', 'pickup_store' ] === YSTPAddonsEmailStoreText::CONTEXTS, json_encode( YSTPAddonsEmailStoreText::CONTEXTS ) );
+t( '會處理的 context：YS CART 送來的清單去掉 download_filename', [ 'product_name', 'payment_method_title', 'shipping_method_title', 'preorder_display_text', 'tier_name', 'item_option', 'gift_note', 'bank_name', 'pickup_store', 'discount_name' ] === YSTPAddonsEmailStoreText::CONTEXTS, json_encode( YSTPAddonsEmailStoreText::CONTEXTS ) );
 ystp_e_reset();
 $wpdb->tables[ YSTP_E_TABLE ] = ystp_e_dictionary();
 $ystp_e_ctx = [
@@ -344,6 +347,7 @@ $ystp_e_ctx = [
     [ 'gift_note', '附贈手寫卡片', 'Free handwritten card' ],
     [ 'bank_name', '台新銀行', 'Taishin Bank' ],
     [ 'pickup_store', '台北車站門市', 'Taipei Station store' ],
+    [ 'discount_name', '花語 & 三件組（耳環＋項鍊）', 'Flower & Trio Set' ],
 ];
 foreach ( $ystp_e_ctx as [ $ystp_e_c, $ystp_e_src, $ystp_e_want ] ) {
     $got = ystp_e_run( $ystp_e_src, $ystp_e_c );
@@ -625,6 +629,90 @@ $first = ystp_e_run( '商品 1', 'product_name', 'en_US', 30 );
 $n     = $wpdb->dictionary_queries();
 $last  = ystp_e_run( '經典禮盒', 'product_name', 'en_US', 30 );
 t( '一張訂單 151 個商品名：分兩批查（每批最多 100 個），之後不再查', '商品 1' === $first && 'Classic Gift Box' === $last && 2 === $n && 2 === $wpdb->dictionary_queries(), "n={$n} total=" . $wpdb->dictionary_queries() );
+
+/* ═════════════ H2. 品項表的組合標頭 ═════════════ */
+
+echo "\n== H2. 品項表的組合標頭：名稱和商品名用同一筆譯文 ==\n";
+/** 帶組合快照的訂單項目（meta.combo，YS CART 下單時寫的） */
+$ystp_e_combo = static function ( int $id, string $title, string $combo, bool $json = true ): object {
+    $meta = [ 'combo' => [ 'key' => 'k' . $id, 'title' => $combo ] ];
+    return (object) ( [ 'meta' => $json ? json_encode( $meta ) : $meta ] + (array) ystp_e_item( $id, $title ) );
+};
+$ystp_e_line  = static fn( string $text ): string => '<br><span style="font-size:13px;color:#64748b;">' . $text . '</span>';
+$ystp_e_mail  = static fn( string $message, $to = 'guest@example.test' ): string => apply_filters( 'wp_mail', [ 'to' => $to, 'subject' => 's', 'message' => $message ] )['message'];
+ystp_e_reset();
+$wpdb->tables[ YSTP_E_TABLE ] = ystp_e_dictionary();
+$wpdb->order_items[90]        = [ $ystp_e_combo( 1, '經典禮盒', '花語 & 三件組（耳環＋項鍊）' ), $ystp_e_combo( 2, '紅茶禮盒', '花語', false ), $ystp_e_combo( 3, '烏龍茶', '沒有譯文的組' ), ystp_e_item( 4, '無此商品' ) ];
+ystp_e_run( '經典禮盒', 'product_name', 'en_US', 90 );
+t( '組合名稱和商品名一起查（字串表仍是 1 次）', 1 === $wpdb->dictionary_queries(), implode( "\n", $wpdb->queries ) );
+foreach ( [
+    '固定套組'             => [ '[Bundle] 花語 &amp; 三件組（耳環＋項鍊） × 1 set · Bundle price $1,800 (save $200)', '[Bundle] Flower &amp; Trio Set × 1 set · Bundle price $1,800 (save $200)' ],
+    '一起購買、好幾組'     => [ '[Buy together] 花語 × 12 sets · Bundle price $1,800 (save $200)', '[Buy together] Flower × 12 sets · Bundle price $1,800 (save $200)' ],
+    '連動組合'             => [ '[Linked set] 花語 · Save $200', '[Linked set] Flower · Save $200' ],
+    '沒有金額'             => [ '[Bundle] 花語 × 1 set', '[Bundle] Flower × 1 set' ],
+    '沒有譯文的照原字'     => [ '[Bundle] 沒有譯文的組 × 1 set', '[Bundle] 沒有譯文的組 × 1 set' ],
+    '名稱只對到前半段的不動' => [ '[Bundle] 花語六件組 × 1 set', '[Bundle] 花語六件組 × 1 set' ],
+    '不是標頭的同樣幾個字不動' => [ '花語 × 1 set', '花語 × 1 set' ],
+] as $ystp_e_name => [ $ystp_e_src, $ystp_e_want ] ) {
+    $got = $ystp_e_mail( $ystp_e_line( $ystp_e_src ) );
+    t( $ystp_e_name, $ystp_e_line( $ystp_e_want ) === $got, $got );
+}
+t( '寄信時不再查資料庫', 1 === $wpdb->dictionary_queries() );
+$ystp_e_zh = $ystp_e_line( '【套組】花語 × 1 組　套組價 $1,800（省 $200）' );
+t( '中文信不動', $ystp_e_zh === $ystp_e_mail( $ystp_e_zh ) );
+t( '沒有內容的信、參數不是陣列：原樣', [ 'to' => 'a' ] === apply_filters( 'wp_mail', [ 'to' => 'a' ] ) && null === apply_filters( 'wp_mail', null ) );
+ystp_e_reset();
+$wpdb->tables[ YSTP_E_TABLE ] = ystp_e_dictionary();
+$ystp_e_en = $ystp_e_line( '[Bundle] 花語 × 1 set' );
+t( '這個請求沒有查過英文訂單信的商品名：原樣、不查資料庫', $ystp_e_en === $ystp_e_mail( $ystp_e_en ) && [] === $wpdb->queries );
+
+/* ═════════════ H3. 口味明細與附贈 ═════════════ */
+
+echo "\n== H3. 口味明細與附贈：和頁面上同一套拆法（YS CART 自選口味） ==\n";
+/** 兩包內建英文都啟用；字串表加上口味、附贈品項與單位 */
+$ystp_e_flavor = static function (): void {
+    global $wpdb;
+    ystp_e_reset();
+    \YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks::reset();
+    add_filter( 'ys_tp_builtin_packs', static fn( $packs ) => array_map( static fn( $pack ) => [ 'active' => true ] + $pack, $packs ) );
+    $wpdb->tables[ YSTP_E_TABLE ] = array_merge( ystp_e_dictionary(), array_map( static fn( $pair ) => [ 'original' => $pair[0], 'translated' => $pair[1], 'status' => 2 ], [
+        [ '130g 杯裝', '130g cup' ], [ '原味', 'Plain' ], [ '藍莓', 'Blueberry' ], [ '芒果 &amp; 椰子', 'Mango &amp; Coconut' ], [ '保冷袋', 'Cooler bag' ], [ '個', 'pc' ],
+    ] ) );
+};
+$ystp_e_flavor();
+$wpdb->order_items[91] = [ (object) [ 'id' => 1, 'product_title' => '水果六入', 'variant_label' => '', 'meta' => '{"options":[{"label":"130g 杯裝","value":"原味 ×2、藍莓 ×2"},{"label":"附贈","value":"保冷袋 ×1 個"}]}' ] ];
+$ystp_e_before         = serialize( $wpdb->order_items );
+foreach ( [
+    '尺寸（標籤）'                 => [ '130g 杯裝', '130g cup' ],
+    '口味明細'                     => [ '原味 ×2、藍莓 ×2、芒果 & 椰子 ×2', 'Plain × 2, Blueberry × 2, Mango & Coconut × 2' ],
+    '一種口味'                     => [ '藍莓 ×6', 'Blueberry × 6' ],
+    '附贈（標籤）'                 => [ '附贈', 'Bonus items' ],
+    '附贈品項'                     => [ '保冷袋 ×1 個', 'Cooler bag × 1 pc' ],
+    '有一種口味沒有譯文：整段照原文' => [ '原味 ×2、沒有譯文的口味 ×1', '原味 ×2、沒有譯文的口味 ×1' ],
+    '顧客自己填的字：照原文'       => [ '送給王小明', '送給王小明' ],
+    '本來就是英文的字：照原文'     => [ 'Plain ×2', 'Plain ×2' ],
+] as $ystp_e_name => [ $ystp_e_src, $ystp_e_want ] ) {
+    $got = ystp_e_run( $ystp_e_src, 'item_option', 'en_US', 91 );
+    t( $ystp_e_name, $ystp_e_want === $got, var_export( $got, true ) );
+}
+$ystp_e_count = $wpdb->dictionary_queries();
+ystp_e_run( '原味 ×2、藍莓 ×2、芒果 & 椰子 ×2', 'item_option', 'en_US', 91 );
+t( '同一段再出現一次：不再查資料庫', $ystp_e_count === $wpdb->dictionary_queries() );
+t( '只有選項列這樣拆：商品名剛好同樣幾個字時照字串表', '原味 ×2' === ystp_e_run( '原味 ×2', 'product_name' ) && '附贈' === ystp_e_run( '附贈', 'gift_note' ) );
+t( '訂單項目不變；只讀不寫資料庫', $ystp_e_before === serialize( $wpdb->order_items ) && [] === preg_grep( '/^\s*(?:SELECT|SHOW)\b/', $wpdb->queries, PREG_GREP_INVERT ), implode( "\n", $wpdb->queries ) );
+$ystp_e_zh = $ystp_e_line( '130g 杯裝：原味 ×2、藍莓 ×2' ) . $ystp_e_line( '附贈：保冷袋 ×1 個' ) . $ystp_e_line( '【套組】花語 × 1 組　套組價 $1,800（省 $200）' ) . $ystp_e_line( '套組優惠：花語' );
+t( '同一個請求接著寄的中文信：一個字都不變', $ystp_e_zh === $ystp_e_mail( $ystp_e_zh ) );
+$ystp_e_flavor();
+$ystp_e_same = [];
+foreach ( YSTPAddonsEmailStoreText::CONTEXTS as $ystp_e_c ) {
+    foreach ( [ '原味 ×2、藍莓 ×2', '附贈', '保冷袋 ×1 個', '花語' ] as $ystp_e_src ) {
+        $ystp_e_same[] = $ystp_e_src === ystp_e_run( $ystp_e_src, $ystp_e_c, 'zh_TW', 91 );
+    }
+}
+t( '訂單語言是中文：每一種店家文字都原樣、不查資料庫', ! in_array( false, $ystp_e_same, true ) && [] === $wpdb->queries );
+$wpdb->tables['wp_trp_dictionary_zh_tw_ja'] = [ [ 'original' => '原味', 'translated' => 'プレーン', 'status' => 2 ] ];
+t( '沒有內建譯文的語言（ja）：整段照原文', '原味 ×2' === ystp_e_run( '原味 ×2', 'item_option', 'ja' ) );
+\YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks::reset();
 
 /* ═════════════ I. 請求內快取接近上限 ═════════════ */
 

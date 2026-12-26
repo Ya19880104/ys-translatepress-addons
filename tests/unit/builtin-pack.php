@@ -18,6 +18,24 @@ use YangSheep\TPAddons\Support\YSTPAddonsBuiltinPack as Pack;
 
 const YSTP_HOLDER = '/%(?:\d+\$)?[sd]|%%|\{\/?[a-zA-Z_]+\}|<\/?[a-z][^>]*>/';
 
+/** 金額前的「$」改寫成「NT$」：YS CART 3.0.7 在翻譯頁把整個句型的符號一起換 */
+function ystp_nt( string $text ): string {
+    return (string) preg_replace( '/(?<![A-Za-z$])\$(?=[%\d{])/', 'NT$0', $text );
+}
+
+/** 句型放進範例值：金額 1,200、數量 3、其他 7 */
+function ystp_sample( string $text ): string {
+    return (string) preg_replace_callback( '/(\$?)(?:%(?:\d+\$)?([sd])|(%%)|\{(\/?)(\w+)\})/', static function ( array $m ) use ( $text ): string {
+        if ( '' !== ( $m[3] ?? '' ) ) {
+            return $m[1] . '%';
+        }
+        if ( isset( $m[5] ) && str_contains( $text, "{/{$m[5]}}" ) ) {
+            return $m[1] . "<{$m[4]}b>";
+        }
+        return $m[1] . ( '' !== $m[1] ? '1,200' : ( 'd' === $m[2] ? '3' : '7' ) );
+    }, $text );
+}
+
 /** 佔位符與標籤的種類與數量（排序後比對，順序可以照英文語序） */
 function ystp_holders( string $text ): string {
     preg_match_all( YSTP_HOLDER, $text, $m );
@@ -247,7 +265,169 @@ foreach ( [
     same( '折扣列「' . $zh . '」', $real->translate( $zh, Pack::PAGE, $names ), $want );
 }
 
-$own = [ '加入我們', '關於我們', '這款戒指的規格', '最新消息', '聯絡我們', '門市資訊', '至 101 門市', '限量耳環', '加入會員享優惠', '每日一句', '付款須知', '品牌故事', '全館滿千免運' ];
+echo "\n== 3c2. 固定字接名稱或優惠碼的欄位（套組標頭、折扣列名稱） ==\n";
+// 結果依序是固定字、名稱、固定字：名稱另外交給 TranslatePress；優惠碼照原字，和固定字併在一起
+$label = static function ( string $zh ) use ( $real ): ?array {
+    $found = $real->translate( $zh, Pack::LABEL, static fn( string $v ): ?string => '夏季優惠' === $v || '花語三件組' === $v ? 'Store wording' : null );
+    return null === $found ? null : explode( Pack::SEPARATOR, $found );
+};
+foreach ( [
+    '【套組】花語三件組 × 1 組　套組價 $2,990（省 $370）' => [ '[Bundle] ', '花語三件組', ' × 1 set, bundle price $2,990 (save $370)' ],
+    '【一起購買】耳環＋項鍊 × 2 組　套組價 $1,200（省 $80）' => [ '[Buy together] ', '耳環＋項鍊', ' × 2 sets, bundle price $1,200 (save $80)' ],
+    '【連動組合】花束　省 $400'     => [ '[Linked set] ', '花束', ', save $400' ],
+    '【套組】花語三件組 × 2 組'     => [ '[Bundle] ', '花語三件組', ' × 2 sets' ],
+    '【套組】花語　三件組 × 2 組'   => [ '[Bundle] ', '花語　三件組', ' × 2 sets' ],
+    '【套組】花語三件組'            => [ '[Bundle] ', '花語三件組', '' ],
+    '套組優惠：花語三件組'          => [ 'Bundle discount: ', '花語三件組', '' ],
+    '優惠促銷：Summer Sale'         => [ 'Promotion: ', 'Summer Sale', '' ],
+    '折扣：Summer Sale'             => [ 'Discount: ', 'Summer Sale', '' ],
+    '免運：週年慶'                  => [ 'Free shipping: ', '週年慶', '' ],
+    '會員折扣：金卡會員'            => [ 'Member discount: ', '金卡會員', '' ],
+    '會員折扣：會員等級折扣'        => [ 'Member discount: member tier discount', '', '' ],
+    '優惠券：夏季優惠'              => [ 'Coupon: 夏季優惠', '', '' ],
+    '優惠券：Save 10% off'          => [ 'Coupon: Save 10% off', '', '' ],
+    '免運券：夏季優惠'              => [ 'Free shipping coupon: 夏季優惠', '', '' ],
+    '免運優惠券：夏季優惠'          => [ 'Free shipping coupon: 夏季優惠', '', '' ],
+    '優惠券免運：夏季優惠'          => [ 'Free shipping with coupon: 夏季優惠', '', '' ],
+    '優惠碼：夏季優惠'              => [ 'Promo code: 夏季優惠', '', '' ],
+    '優惠碼（夏季 優惠）'           => [ 'Promo code (夏季 優惠)', '', '' ],
+    '優惠券折扣（夏季優惠）'        => [ 'Coupon discount (夏季優惠)', '', '' ],
+    '免運費（夏季優惠）'            => [ 'Free shipping (夏季優惠)', '', '' ],
+    '套組內'                        => null,
+    '套組優惠'                      => null,
+    '優惠券：'                      => null,
+    '商品小計'                      => null,
+    '注意事項：請先閱讀'            => null,
+] as $zh => $want ) {
+    same( $zh, $label( $zh ), $want );
+}
+same( '商品名剛好寫成「【套組】…」「折扣：…」：REST 的商品名欄位沒有譯文時照原文', array_map( static fn( $s ) => $real->translate( $s, Pack::RESPONSE, $names ), [ '【套組】三件組', '折扣：福袋' ] ), [ null, null ] );
+
+echo "\n== 3c3. 數量是 1 的寫法 ==\n";
+foreach ( [
+    '【套組】經典耳環 × 1 組'                                       => '[Bundle] Classic earrings × 1 set',
+    '【套組】經典耳環 × 2 組'                                       => '[Bundle] Classic earrings × 2 sets',
+    '這個組合每筆訂單最多買 1 組。'                                 => 'You can buy up to 1 set of this bundle per order.',
+    '「經典耳環」每筆訂單最多 1 組，超過的部分已改回單買價格。'     => 'You can buy up to 1 set of “Classic earrings” per order. The rest is back to regular prices.',
+    '「經典耳環」每筆訂單最多 3 組，超過的部分已改回單買價格。'     => 'You can buy up to 3 sets of “Classic earrings” per order. The rest is back to regular prices.',
+    '訂閱已暫停超過 1 天，無法重新啟用'                             => 'This subscription has been paused for more than 1 day, so it can’t be resumed',
+    '登入嘗試過於頻繁，請於 1 分鐘後再試。'                         => 'Too many login attempts. Please try again in 1 minute.',
+    '登入嘗試過於頻繁，請於 5 分鐘後再試。'                         => 'Too many login attempts. Please try again in 5 minutes.',
+    '每 1 天'                                                       => 'Every 1 day',
+    '已領取 1 張優惠券。'                                           => '1 coupon claimed.',
+    '活動「經典耳環」還有 1 件贈品可以選，請先選好再結帳。'         => 'You can still choose 1 more gift for “Classic earrings”. Please choose it before checking out.',
+    '商品 $500 ＋ 運費 $100'                                        => 'Product $500 + Shipping $100',
+] as $zh => $want ) {
+    same( $zh, $real->translate( $zh, Pack::CODE, $names ), $want );
+}
+// 句子裡只有一個數量、英文卻固定寫複數名詞的：要有單數寫法。日數很多、不會是 1 的設定值（密碼長度、字數）除外
+$units = 'days|items|minutes|hours|seconds|sets|times|orders|gifts|coupons|people|records|months|weeks|years|installments|downloads|cycles|subscriptions|offers|pieces';
+$bad   = array_filter( $strings, static fn( $en ) => ! str_contains( $en, ' || ' ) && 1 === preg_match( '/(?:%(?:\d\$)?[ds]|\{\w+\})(?:<\/\w+>|\{\/\w+\})? (?:[a-z]+ )?(?:' . $units . ')\b/', $en ) );
+t( '有數量的句子都有單數寫法', [] === $bad, implode( "\n", array_slice( array_values( $bad ), 0, 12 ) ) );
+
+echo "\n== 3c4. YS CART 3.0.7 的句子（頁面與回應上看到的樣子） ==\n";
+$still = $real->translate( '仍可完成結帳', Pack::CODE );
+foreach ( [
+    // 購物車勾選結帳
+    '購物車裡還有 1 件沒勾選的商品，這次不會結帳，會留在購物車。' => '1 item in your cart isn’t selected. It won’t be checked out this time and will stay in your cart.',
+    '購物車裡還有 3 件沒勾選的商品，這次不會結帳，會留在購物車。' => '3 items in your cart aren’t selected. They won’t be checked out this time and will stay in your cart.',
+    '已勾選的商品再買 $500 即享'                     => 'For the items you’ve selected: Spend $500 more to get',
+    '此溫層已勾選的商品再買 $500 即享'               => 'For the items you’ve selected at this delivery temperature: Spend $500 more to get',
+    '全館九折：待結帳確認'                           => '全館九折: to be confirmed at checkout',
+    '已經用更優惠的「全館九折」'                     => 'A better offer has been applied instead: “全館九折”',
+    '經典耳環庫存不夠，組數沒有增加。'               => 'Classic earrings doesn’t have enough stock, so the number of sets wasn’t increased.',
+    '其中 1 件在套組內'                              => '1 of these in the bundle',
+    // 換優惠碼、推薦碼的詢問：同一個代碼出現兩次
+    '購物車已經套用優惠券 SAVE10。換成推薦碼 AMY 之後，SAVE10 的折扣就不會套用（推薦碼不折抵金額）。要換嗎？' => 'Your cart already has coupon SAVE10. If you switch to referral code AMY, the discount from SAVE10 won’t apply (referral codes don’t reduce the price). Switch?',
+    '購物車已經套用推薦碼 AMY。換成優惠券 SAVE10 之後，這筆訂單就不會記錄推薦碼 AMY。要換嗎？' => 'Your cart already has referral code AMY. If you switch to coupon SAVE10, referral code AMY won’t be recorded on this order. Switch?',
+    // 每位顧客限制：活動名稱沒有譯文時照原文；後面固定是「仍可完成結帳」的英文，前台才不會再補一次
+    '活動「全館九折」已達您的累計次數或數量上限，本次未套用，仍可完成結帳。' => "You’ve reached your limit for “全館九折”, so it wasn’t applied this time. {$still}.",
+    '活動「全館九折」每位顧客最多 1 件，這次放的數量超過了，本次未套用，仍可完成結帳。' => "“全館九折” is limited to 1 item per customer. You have more than that, so it wasn’t applied this time. {$still}.",
+    '活動「全館九折」每位顧客最多 5 件，這次放的數量超過了，本次未套用，仍可完成結帳。' => "“全館九折” is limited to 5 items per customer. You have more than that, so it wasn’t applied this time. {$still}.",
+    '活動「全館九折」您還可以用 1 件，這次放的數量超過了，本次未套用，仍可完成結帳。' => "You can use “全館九折” on 1 more item. You have more than that, so it wasn’t applied this time. {$still}.",
+    '活動「全館九折」要填寫 Email 才能套用，這次先不套用，仍可完成結帳。' => "Please enter your email to use “全館九折”. It hasn’t been applied for now. {$still}.",
+    '活動「滿額贈」每位顧客最多 2 件，這次的贈品件數超過了，這張訂單不含這個活動的贈品，仍可完成結帳。' => "“滿額贈” is limited to 2 gifts per customer. This order has more than that, so it doesn’t include gifts from that offer. {$still}.",
+    '活動「滿額贈」要填寫 Email 才會送贈品，這張訂單先不含這個活動的贈品，仍可完成結帳。' => "Please enter your email to get the gifts from “滿額贈”. This order doesn’t include them for now. {$still}.",
+    // 優惠券被另一張未付款的訂單占著：中間代入的是另一句
+    '優惠券留給另一張未付款的訂單 EC100，這張訂單不使用優惠券。重新付款金額改成 $1,200，確認後再付款。這次沒有扣款。' => 'Your coupon is being held for another unpaid order (EC100), so it isn’t used on this one. The amount to pay is now $1,200. Please check it before paying. You weren’t charged this time.',
+    '這張訂單用的優惠券，目前由您的另一張訂單 EC100 占用（那張還沒付款）。那張訂單在 2026-12-31 18:00 前沒有付款，就會自動取消並放回這張優惠券，之後再回來付款即可；也可以先完成那張訂單。' => 'The coupon on this order is being held by your other order EC100, which hasn’t been paid yet. If that order isn’t paid by 2026-12-31 18:00, it will be cancelled automatically and the coupon released, and you can come back and pay then. You can also complete that order first.',
+    '這張訂單用的優惠券，目前由您的另一張訂單 占用（那張還沒付款）。那張訂單取消或付款期限過了，就會放回這張優惠券，之後再回來付款即可；也可以先完成那張訂單。這次沒有扣款。' => 'The coupon on this order is being held by your other order, which hasn’t been paid yet. Once that order is cancelled or its payment time runs out, the coupon will be released and you can come back and pay. You can also complete that order first. You weren’t charged this time.',
+    '物流會寄到澎湖縣馬公市，運費和這一頁填的地址不同。請把收件地址改成要寄送的地方，看過運費再送出。' => 'Your order would be shipped to 澎湖縣馬公市, where the shipping fee is different from the address on this page. Please change the delivery address to where you want it sent, check the shipping fee, then place your order.',
+    '物流會寄到另一個地址，運費和這一頁填的地址不同。請把收件地址改成要寄送的地方，看過運費再送出。' => 'Your order would be shipped to another address, where the shipping fee is different from the address on this page. Please change the delivery address to where you want it sent, check the shipping fee, then place your order.',
+    '上一次的 LINE Pay 付款還沒有查到結果。如果 LINE Pay 已經通知您付款成功，請不要再付一次，直接聯絡本店。' => 'We haven’t been able to confirm the result of your last LINE Pay payment yet. If LINE Pay has already told you the payment went through, please don’t pay again. Contact us instead.',
+    // 訂閱：幾句接成一行，最後一句是店家的說明（沒填時用預設句，程式補句號）
+    '付滿 6 期後可以自己取消訂閱，目前已付 2 期。需要調整訂閱請聯絡本店。' => 'You can cancel this subscription yourself after 6 payments. Payments made so far: 2. To change your subscription, please contact us.',
+    '這次沒有取消訂閱：付滿 1 期後可以自己取消，目前已付 0 期。需要調整訂閱請聯絡本店。' => 'Your subscription wasn’t cancelled. You can cancel it yourself after 1 payment. Payments made so far: 0. To change your subscription, please contact us.',
+    '付滿 3 期後，可以在本頁自己取消訂閱。取消訂閱後，已付款的期間仍可使用到該期結束，期間內可隨時撤回；本期尚未付款時取消會立即生效。' => 'You can cancel your subscription on this page after 3 payments. After you cancel, you can keep using the subscription until the end of the period you’ve paid for, and you can undo the cancellation before then. If this cycle hasn’t been paid yet, the cancellation takes effect right away.',
+    // 提前續訂：卡片有品牌、沒有品牌、沒有末四碼
+    '這次會用 Visa 末四碼 4242 扣款 $990（含運費 $60）。' => 'We’ll charge $990 (including $60 shipping) to the Visa card ending in 4242.',
+    '這次會用 末四碼 4242 扣款 $990。'               => 'We’ll charge $990 to the card ending in 4242.',
+    '這次會用 綁定的卡片 扣款 $990。'                => 'We’ll charge $990 to your saved card.',
+    '確認扣款 $990'                                  => 'Confirm and pay $990',
+    // 恢復訂閱的第一行：時間是另一句代進來的
+    '恢復後下一次扣款：2027/01/19 11:26（28 天後）。' => 'Next charge after you resume: 2027/01/19 11:26 (in 28 days).',
+    '恢復後下一次扣款：2027/01/19 11:26（1 天後）。' => 'Next charge after you resume: 2027/01/19 11:26 (in 1 day).',
+    '恢復後下一次扣款：今天 14:05 之後。'            => 'Next charge after you resume: today after 14:05.',
+    '恢復後下一張續約訂單：2027/01/19 11:26（28 天後）成立。' => 'Next renewal order after you resume: 2027/01/19 11:26 (in 28 days).',
+    '這一期已經收到 $990（訂單 EC100），恢復後不會再扣這一期。' => 'We’ve received $990 for this cycle (order EC100). It won’t be charged again after you resume.',
+    '訂單 EC100 重新付款，購物金抵扣'                => 'Order EC100: store credit used, order paid again',
+    '這筆付款要由本店核對，這次沒有取消。要取消請聯絡本店。' => 'We need to check this payment, so nothing was cancelled. To cancel, please contact us.',
+    // 登入後，訪客時選的綠界門市不能用
+    '登入後請再選一次取貨門市。'                      => 'Now that you’re logged in, please choose your pickup store again.',
+    // 收藏、到貨通知；Email 包在 data-no-translation 裡
+    '收藏時 $1,280'                                  => '$1,280 when you saved it',
+    '庫存剩 1 件'                                    => 'Only 1 left',
+    '移除收藏：經典耳環'                             => 'Remove from wishlist: Classic earrings',
+    '之後不會再寄到貨通知到 <span data-no-translation>a***@example.com</span>，目前等待中的 1 筆登記也一起取消了。' => 'We won’t send any more back-in-stock alerts to <span data-no-translation>a***@example.com</span>. The 1 alert you were waiting for has been cancelled too.',
+    '之後不會再寄到貨通知到 <span data-no-translation>a***@example.com</span>，目前等待中的 3 筆登記也一起取消了。' => 'We won’t send any more back-in-stock alerts to <span data-no-translation>a***@example.com</span>. The 3 alerts you were waiting for have been cancelled too.',
+    '這段時間開啟信裡連結的次數太多，這次沒有處理；最晚 10 分鐘後可以再開一次。' => 'Links from our emails were opened too many times in a short time, so this one wasn’t processed. You can open it again in 10 minutes at the latest.',
+    '這次登入已經逾時，請再按一次「使用 Facebook 登入」。' => 'This login has timed out. Please click “Continue with Facebook” again.',
+    '此下載授權已停用。'                             => 'This download permission is turned off.',
+    // 購物金到期日照網站的日期格式
+    '2027 年 6 月 30 日'                             => '2027/6/30',
+] as $zh => $want ) {
+    same( $zh, $real->translate( $zh, Pack::CODE, $names ), $want );
+}
+
+echo "\n== 3c5. 金額符號：「\$」與「NT\$」都認得 ==\n";
+$bad   = [ 'plain' => [], 'nt' => [], 'code' => [] ];
+$money = array_filter( array_keys( $strings + $flavors ), static fn( $zh ) => ystp_nt( (string) $zh ) !== (string) $zh );
+foreach ( $money as $zh ) {
+    $said = $real->translate( ystp_sample( $zh ), Pack::CODE );
+    if ( null === $said || str_contains( $said, 'NT$' ) || ! str_contains( $said, '$' ) ) {
+        $bad['plain'][] = "{$zh} => {$said}";
+    }
+    $new = $real->translate( ystp_sample( ystp_nt( $zh ) ), Pack::CODE );
+    if ( null === $said || $new !== ystp_nt( $said ) ) {
+        $bad['nt'][] = ystp_nt( $zh ) . " => {$new}";
+    }
+    // 還沒代入值的句型（腳本字典）
+    if ( $real->translate( ystp_nt( $zh ), Pack::CODE ) !== ystp_nt( (string) $real->translate( $zh, Pack::CODE ) ) ) {
+        $bad['code'][] = ystp_nt( $zh );
+    }
+}
+t( '原文寫「$」的句子，英文照舊寫「$」', count( $money ) >= 50 && [] === $bad['plain'], count( $money ) . "\n" . implode( "\n", array_slice( $bad['plain'], 0, 5 ) ) );
+t( '原文寫「NT$」的句子，英文是同一句、符號寫「NT$」', [] === $bad['nt'], count( $bad['nt'] ) . "\n" . implode( "\n", array_slice( $bad['nt'], 0, 5 ) ) );
+t( '還沒代入值的句型也一樣', [] === $bad['code'], count( $bad['code'] ) . "\n" . implode( "\n", array_slice( $bad['code'], 0, 5 ) ) );
+foreach ( [ Pack::PAGE, Pack::RESPONSE ] as $mode ) {
+    foreach ( [
+        '滿 $500 可用'                         => '滿 NT$500 可用',
+        '商品 $500 ＋ 運費 $100'               => '商品 NT$500 ＋ 運費 NT$100',
+        '免費試用 7 天，2026-12-31 起每月 $500' => '免費試用 7 天，2026-12-31 起每月 NT$500',
+        '試用中（2026-12-31 起每月 $500（另計運費））' => '試用中（2026-12-31 起每月 NT$500（另計運費））',
+        '$100 / 期'                            => 'NT$100 / 期',
+        '經折扣/購物金抵用後應付金額為 $0，送出後訂單將直接進入處理階段，無須選擇付款方式。' => '經折扣/購物金抵用後應付金額為 NT$0，送出後訂單將直接進入處理階段，無須選擇付款方式。',
+    ] as $old => $new ) {
+        $said = $real->translate( $old, $mode, $names );
+        same( "{$new}（{$mode}）", $real->translate( $new, $mode, $names ), null === $said ? '（$ 版沒有譯文）' : ystp_nt( $said ) );
+    }
+}
+same( '句子裡同時有名稱', $real->translate( '經典耳環滿 NT$1,000 免運', Pack::CODE, $names ), 'Classic earrings: free over NT$1,000' );
+same( '別的幣別不動', $real->translate( '滿 US$500 可用', Pack::CODE ), null );
+same( '收錄的原文不變多', count( $real->originals() ), count( $strings ) );
+
+same( '整頁文字裡單獨的日期也一樣', $real->translate( '2027 年 6 月 30 日', Pack::PAGE ), '2027/6/30' );
+$own = [ '6 月 30 日 新品上市', '2027 年 6 月', '加入我們', '關於我們', '這款戒指的規格', '最新消息', '聯絡我們', '門市資訊', '至 101 門市', '限量耳環', '加入會員享優惠', '每日一句', '付款須知', '品牌故事', '全館滿千免運' ];
 $hit = array_filter( $own, static fn( $s ) => null !== $real->translate( $s, Pack::PAGE ) );
 t( '店家常見的頁面文字不會被句型誤翻', [] === $hit, implode( '、', $hit ) );
 $start = microtime( true );
@@ -310,32 +490,74 @@ if ( '' === $kit ) {
     t( '自選口味外掛的前台 __() 字句都有英文', $count > 60 && [] === $missing, implode( "\n", $missing ) );
 }
 
+$access = $GLOBALS['ystp_args']['access'];
+if ( '' === $access ) {
+    echo "SKIP: 沒有給 --access=\n";
+} else {
+    $missing = [];
+    $count   = 0;
+    foreach ( [ 'src/Frontend/YSReadableListShortcode', 'src/Frontend/YSLockedPageHelp', 'src/Service/YSAccessResolver', 'templates/no-access' ] as $file ) {
+        preg_match_all( "/\\b(?:__|esc_html__|esc_html_e|esc_attr__)\\(\\s*'((?:[^'\\\\]|\\\\.)*)'\\s*,\\s*'ys-cart-content-access'/", (string) file_get_contents( "{$access}/{$file}.php" ), $m );
+        foreach ( array_unique( $m[1] ) as $msgid ) {
+            $count++;
+            if ( 1 === preg_match( '/\p{Han}/u', $msgid ) && null === $real->translate( $msgid, Pack::CODE ) ) {
+                $missing[] = basename( $file ) . ": {$msgid}";
+            }
+        }
+    }
+    echo "INFO: 對照 {$count} 處內容權限外掛的 __() 字句\n";
+    t( '內容權限外掛的可閱讀清單與鎖定頁都有英文', $count > 15 && [] === $missing, implode( "\n", $missing ) );
+}
+
 echo "\n== 4. 與 YS CART 原始碼對照 ==\n";
 $core = $GLOBALS['ystp_args']['core'];
 if ( '' === $core ) {
     echo "SKIP: 沒有給 --core=\n";
 } else {
     $missing = [];
+    $all     = [];
     $count   = 0;
-    foreach ( [ 'templates', 'src/Frontend', 'src/Services/Storefront', 'src/Services/Combo', 'src/Services/Cart' ] as $dir ) {
-        foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( "{$core}/{$dir}", FilesystemIterator::SKIP_DOTS ) ) as $path ) {
-            $path = str_replace( '\\', '/', (string) $path );
-            if ( ! str_ends_with( $path, '.php' ) || 1 === preg_match( '~/templates/(?:admin|email|print)/|/YSInstall~', $path ) ) {
+    // 後面幾支在別的目錄，但裡面的 __() 全是給顧客看的；舊版沒有的檔略過
+    $files = array_filter( array_map( static fn( string $name ): string => "{$core}/src/{$name}.php", [
+        'Auth/Social/YSSocialAuthPublicMessages', 'Security/YSLoginCompletion', 'Services/Checkout/YSRepayBenefitReservation', 'Services/Payment/YSPaymentConfirmingState',
+        'Services/Payment/YSRepayClosedOrder', 'Services/Subscription/YSSubscriptionCustomerActionPolicy', 'Services/Subscription/YSSubscriptionCustomerEarlyRenewal', 'Services/Subscription/YSSubscriptionResumePreview', 'Services/Credit/YSCreditMemberHistoryView', 'Services/Wishlist/YSStockAlertUnsubscribeHandler',
+    ] ), 'is_file' );
+    foreach ( [ 'templates', 'src/Frontend', 'src/Api/Storefront', 'src/Services/Storefront', 'src/Services/Combo', 'src/Services/Cart' ] as $dir ) {
+        array_push( $files, ...array_keys( iterator_to_array( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( "{$core}/{$dir}", FilesystemIterator::SKIP_DOTS ) ) ) ) );
+    }
+    // 恢復訂閱那一支裡只給後台看的
+    $admin = [ '這一期的訂單 %1$s 目前是「%2$s」，要出貨請打開那張訂單處理。', '這一期的訂單目前是「%s」，要出貨請打開那張訂單處理。', '那張訂單' ];
+    foreach ( $files as $path ) {
+        $path = str_replace( '\\', '/', (string) $path );
+        if ( ! str_ends_with( $path, '.php' ) || 1 === preg_match( '~/templates/(?:admin|email|print)/|/YSInstall~', $path ) ) {
+            continue;
+        }
+        preg_match_all( "/\\b(?:__|_x|_e|_ex|esc_html__|esc_attr__|esc_html_e|esc_attr_e)\\(\\s*'((?:[^'\\\\]|\\\\.)*)'\\s*,\\s*'ys-cart'/", (string) file_get_contents( $path ), $m );
+        foreach ( $m[1] as $msgid ) {
+            $msgid = str_replace( [ "\\'", '\\\\' ], [ "'", '\\' ], $msgid );
+            if ( 1 !== preg_match( '/[\x{4E00}-\x{9FFF}]/u', $msgid ) ) {
                 continue;
             }
-            preg_match_all( "/\\b(?:__|_x|_e|_ex|esc_html__|esc_attr__|esc_html_e|esc_attr_e)\\(\\s*'((?:[^'\\\\]|\\\\.)*)'\\s*,\\s*'ys-cart'/", (string) file_get_contents( $path ), $m );
-            foreach ( $m[1] as $msgid ) {
-                $msgid = str_replace( [ "\\'", '\\\\' ], [ "'", '\\' ], $msgid );
-                if ( 1 !== preg_match( '/\p{Han}/u', $msgid ) ) {
-                    continue;
-                }
-                $count++;
-                if ( null === $real->translate( $msgid, Pack::CODE ) ) {
-                    $missing[ $msgid ] = basename( $path );
-                }
+            $count++;
+            $all[ $msgid ] = true;
+            if ( null === $real->translate( $msgid, Pack::CODE ) && ! in_array( $msgid, $admin, true ) ) {
+                $missing[ $msgid ] = basename( $path );
             }
         }
     }
+    // 3.0.7 起，翻譯頁的句型用 YSPriceHelper::sentence() 換符號；之前的版本句子裡只有「$」
+    $helper = (string) file_get_contents( "{$core}/src/Utils/YSPriceHelper.php" );
+    $prefix = str_contains( $helper, 'ys_ec_translates_nt_symbol' );
+    $bad    = [];
+    $dollar = array_filter( array_keys( $all ), static fn( $zh ) => ystp_nt( (string) $zh ) !== (string) $zh );
+    foreach ( $dollar as $msgid ) {
+        $want = (string) $real->translate( ystp_sample( $msgid ), Pack::CODE );
+        $said = (string) $real->translate( ystp_sample( $prefix ? ystp_nt( $msgid ) : $msgid ), Pack::CODE );
+        if ( $said !== ( $prefix ? ystp_nt( $want ) : $want ) || $prefix === ( 1 === preg_match( '/(?<!NT)\$\d/', $said ) ) ) {
+            $bad[] = "{$msgid} => {$said}";
+        }
+    }
+    t( $prefix ? '這版 YS CART 句子裡印「NT$」：英文一律「NT$」' : '這版 YS CART 句子裡印「$」：英文一律「$」', count( $dollar ) >= 15 && [] === $bad, count( $dollar ) . "\n" . implode( "\n", array_slice( $bad, 0, 8 ) ) );
     echo "INFO: 對照 {$count} 處 __() 字句\n";
     t( '前台 __() 字句都有英文', $count > 1000 && [] === $missing, implode( "\n", array_map( static fn( $k, $v ) => "{$v}: {$k}", array_keys( $missing ), $missing ) ) );
 }

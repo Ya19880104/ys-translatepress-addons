@@ -95,11 +95,13 @@ $impl_count    = count( array_filter( $modules, static fn( $m ) => ! empty( $m['
 
     <?php
     $builtin_override = 'override' === \YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo::get( \YangSheep\TPAddons\Support\YSTPAddonsBuiltinTranslation::SETTING, 'keep' );
+    $imported_left    = false;
     foreach ( \YangSheep\TPAddons\Support\YSTPAddonsBuiltinPacks::languages() as $builtin_language ) :
         $builtin = \YangSheep\TPAddons\Support\YSTPAddonsBuiltinImpact::for_language( $builtin_language );
         if ( null === $builtin ) {
             continue;
         }
+        $imported_left = $imported_left || $builtin['imported'] > 0;
         ?>
         <div class="ystp-panel" style="margin-top:26px;">
             <div class="ystp-panel-head"><span class="dashicons dashicons-translation"></span>
@@ -179,7 +181,7 @@ $impl_count    = count( array_filter( $modules, static fn( $m ) => ! empty( $m['
             <div class="ystp-options" role="radiogroup" aria-label="<?php esc_attr_e( '要清理的項目', 'ys-translatepress-addons' ); ?>">
                 <?php foreach ( $cleanup_kinds as $cleanup_kind => [ $cleanup_title, $cleanup_desc ] ) : ?>
                     <label class="ystp-option">
-                        <input type="radio" name="ys-tp-cleanup-kind" value="<?php echo esc_attr( $cleanup_kind ); ?>" <?php checked( 'personal', $cleanup_kind ); ?> />
+                        <input type="radio" name="ys-tp-cleanup-kind" value="<?php echo esc_attr( $cleanup_kind ); ?>" <?php checked( $imported_left ? 'imported' : 'personal', $cleanup_kind ); ?> />
                         <span class="ystp-option-title"><?php echo esc_html( $cleanup_title ); ?></span>
                         <span class="ystp-option-desc"><?php echo esc_html( $cleanup_desc ); ?></span>
                     </label>
@@ -190,7 +192,7 @@ $impl_count    = count( array_filter( $modules, static fn( $m ) => ! empty( $m['
                     <span class="dashicons dashicons-search"></span> <?php esc_html_e( '檢查', 'ys-translatepress-addons' ); ?>
                 </button>
                 <button type="button" class="ystp-btn ystp-btn-primary" id="ys-tp-cleanup-remove" hidden></button>
-                <span id="ys-tp-cleanup-status" class="ystp-field-desc" role="status"></span>
+                <span id="ys-tp-cleanup-status" class="ystp-field-desc" role="status"><?php if ( $imported_left ) { esc_html_e( '站上還有以前匯入的英文，請按「檢查」列出，再按「清除」。', 'ys-translatepress-addons' ); } ?></span>
             </div>
             <div id="ys-tp-cleanup-list" hidden>
                 <div class="ystp-cleanup-scroll">

@@ -21,7 +21,7 @@ define( 'YS_ECOMMERCE_VERSION', '3.0.6' );
 /** 送出一份回應，回傳 [ 輸出的回應, 字串表替身 ] */
 $echo = static function ( string $path, array $payload, array $dict = [], string $lang = 'en_US' ): array {
     $query       = ystp_request( $lang, '/en/wp-json/ys-ecommerce-headless/v1' . $path, [], [ Rest::class, Builtin::class ] );
-    $query->dict = [ 'en_US' => $dict ];
+    $query->dict = [ $lang => $dict ];
     $request     = new class( $path ) {
         private string $path;
         public function __construct( string $path ) { $this->path = $path; }
@@ -147,7 +147,7 @@ same( '中文頁不動', $out['data']['items']['a1']['option_lines'], $lines );
 
 echo "\n== 2c. 組合購的標頭與小字、取消與恢復訂閱的說明、付款結果 ==\n";
 $kit  = [ 'title' => '經典耳環', 'combo_head' => '【套組】經典耳環 × 2 組', 'combo_note' => '套組內', 'combo_notice' => '活動已結束，這組已改回單買價格。', 'combo_limit_note' => '這個組合不再套用會員折扣和優惠券。' ];
-$want = [ 'title' => 'Classic Earrings', 'combo_head' => '[Bundle] Classic Earrings × 2', 'combo_note' => 'Bundle item', 'combo_notice' => 'This offer has ended, so this set is back to regular prices.', 'combo_limit_note' => 'Member discounts and coupons no longer apply to this bundle.' ];
+$want = [ 'title' => 'Classic Earrings', 'combo_head' => '[Bundle] Classic Earrings × 2 sets', 'combo_note' => 'Bundle item', 'combo_notice' => 'This offer has ended, so this set is back to regular prices.', 'combo_limit_note' => 'Member discounts and coupons no longer apply to this bundle.' ];
 [ $out ] = $echo( '/cart', $envelope( [ 'items' => [ 'k1' => $kit ], 'totals' => [ 'combo_notes' => [ 'g1' => '這個組合不再套用優惠券。' ] ], 'combo_head' => '套組內' ] ), $dict );
 same( '迷你購物車重畫：標頭、小字、改回單買價格的原因', $out['data']['items']['k1'], $want );
 same( '購物車頁重畫：折扣列下面的小字', $out['data']['totals']['combo_notes'], [ 'g1' => 'Coupons no longer apply to this bundle.' ] );
@@ -156,6 +156,11 @@ same( '其他位置的同名欄位不動', $out['data']['combo_head'], '套組�
 same( '結帳的購物車列', $out['data']['cart']['items']['k1'], $want );
 [ $out ] = $echo( '/checkout/review', $envelope( [ 'combo_notes' => [ 'g1' => '這個組合不再套用會員折扣。' ] ] ) );
 same( '結帳試算：折扣列下面的小字', $out['data']['combo_notes'], [ 'g1' => 'Member discounts no longer apply to this bundle.' ] );
+$rows    = [ [ 'line_key' => '0', 'units' => 'all', 'note' => '套組內' ], [ 'line_key' => '套組內', 'units' => '1', 'note' => '其中 1 件在套組內' ] ];
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'combo_rows' => $rows ] ) );
+same( '結帳試算：換運送或付款方式後，一起購買的商品下面的小字；行的鍵與件數不動', $out['data']['combo_rows'], [ [ 'line_key' => '0', 'units' => 'all', 'note' => 'Bundle item' ], [ 'line_key' => '套組內', 'units' => '1', 'note' => '1 of these in the bundle' ] ] );
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'combo_rows' => $rows ] ), [], 'zh_TW' );
+same( '中文頁的結帳試算不動', $out['data']['combo_rows'], $rows );
 $config = static fn( string $label ): array => [ 'config' => [ 'ysEcCheckout' => [ 'price_rounding' => 'floor', 'installment_options' => [ [ 'periods' => 3, 'fee_rate' => 0.0, 'label' => $label ] ] ] ] ];
 [ $out ] = $echo( '/checkout/ui', $envelope( $config( '3 期 0 利率' ) ) );
 same( '結帳設定：分期選項', $out['data'], $config( '3 installments, no interest' ) );
@@ -174,6 +179,13 @@ same( '恢復訂閱：內容變了時重新顯示的每一行', $out['data'], [ 
     'Next charge: 2026/12/20 now → 2027/01/20 after you resume.',
     'We’ve received $990 for this cycle. After you resume, your next charge is on 2027/01/20.',
 ], 'resume_preview' => 'abc' ] );
+// 提前續訂：確認視窗的每一行與按鈕由伺服器寫好；送回去核對的值不動
+$early   = [ 'lines' => [ '這次會用 Visa 末四碼 4242 扣款 $990。', '付款成功後，下次扣款日從 2027/01/20 改成 2027/02/20，每期間隔不變。' ], 'confirm' => '確認扣款 $990', 'expected' => [ 'expected_card_id' => 7, 'expected_gateway_id' => '已取消', 'preview_digest' => 'abc' ] ];
+[ $out ] = $echo( '/account/subscriptions/5/early-renewal', $envelope( $early ) );
+same( '提前續訂：確認內容與按鈕', $out['data'], array_replace( $early, [
+    'lines'   => [ 'We’ll charge $990 to the Visa card ending in 4242.', 'Once the payment goes through, your next charge moves from 2027/01/20 to 2027/02/20. The time between cycles stays the same.' ],
+    'confirm' => 'Confirm and pay $990',
+] ) );
 // 會員中心「更改收件資料」：目前的物流方式與可以改的物流方式；物流代碼與收件資料不動
 $current = [ 'shipping_method_id' => 'ys_payuni_tcat', 'shipping_method_label' => 'PayUni 黑貓宅配', 'destination' => [ 'recipient_name' => '黑貓宅配', 'store_name' => '出貨日' ] ];
 [ $out ] = $echo( '/account/subscriptions/5/fulfillment', $envelope( $current ) );
@@ -181,8 +193,93 @@ same( '更改收件資料：目前的物流方式', $out['data'], array_replace(
 $methods = [ 'methods' => [ [ 'id' => 'ys_payuni_tcat', 'title' => 'PayUni 黑貓宅配', 'type' => 'home' ], [ 'id' => 'own', 'title' => '店家專送 & 自取', 'type' => 'home' ] ] ];
 [ $out ] = $echo( '/account/subscriptions/5/fulfillment/options', $envelope( $methods ), [ '店家專送 &amp; 自取' => 'Our delivery & pickup' ] );
 same( '更改收件資料：可以選的物流方式', $out['data'], array_replace_recursive( $methods, [ 'methods' => [ [ 'title' => 'Black Cat home delivery' ], [ 'title' => 'Our delivery & pickup' ] ] ] ) );
-[ $out ] = $echo( '/cart', $envelope( [ 'lines' => $lines, 'step' => [ 'hints' => $step['hints'] ], 'payment' => [ 'note' => '沒有設定' ] ] ) );
-same( '別種路由的同名欄位不動', $out['data'], [ 'lines' => $lines, 'step' => [ 'hints' => $step['hints'] ], 'payment' => [ 'note' => '沒有設定' ] ] );
+[ $out ] = $echo( '/cart', $envelope( [ 'lines' => $lines, 'confirm' => '確認扣款 $990', 'step' => [ 'hints' => $step['hints'] ], 'payment' => [ 'note' => '沒有設定' ] ] ) );
+same( '別種路由的同名欄位不動', $out['data'], [ 'lines' => $lines, 'confirm' => '確認扣款 $990', 'step' => [ 'hints' => $step['hints'] ], 'payment' => [ 'note' => '沒有設定' ] ] );
+
+echo "\n== 2d. 套組標頭、折扣列名稱：和頁面第一次打開是同樣的字 ==\n";
+$cart = [
+    'items'  => [
+        'k1' => [ 'title' => '花語三件組', 'combo_head' => '【套組】花語 & 香氛 × 1 組' ],
+        'k2' => [ 'title' => '【套組】三件組', 'combo_head' => '【套組】組合商品 × 2 組' ],
+    ],
+    'totals' => [ 'breakdown' => [ [ 'title' => '套組優惠：花語 & 香氛', 'level' => 'order' ], [ 'title' => '優惠券：夏季 優惠', 'level' => 'coupon' ], [ 'title' => '優惠券免運：夏季優惠', 'level' => 'coupon' ], [ 'title' => '週年慶', 'level' => 'order' ] ], 'coupon_note' => '限週末使用' ],
+];
+[ $out, $query ] = $echo( '/cart', $envelope( $cart ), [ '夏季優惠' => 'Summer deals', '限週末使用' => 'Weekends only' ] );
+same( '組合名稱沒有譯文：固定字英文、名稱照原文', array_column( $out['data']['items'], 'combo_head' ), [ '[Bundle] 花語 & 香氛 × 1 set', '[Bundle] Bundle × 2 sets' ] );
+same( '商品名剛好寫成「【套組】…」：照原文', array_column( $out['data']['items'], 'title' ), [ '花語三件組', '【套組】三件組' ] );
+same( '折扣列名稱：優惠碼照原字，就算店家字串表有同樣的字', array_column( $out['data']['totals']['breakdown'], 'title' ), [ 'Bundle discount: 花語 & 香氛', 'Coupon: 夏季 優惠', 'Free shipping with coupon: 夏季優惠', '週年慶' ] );
+same( '優惠券說明：店家的譯文', $out['data']['totals']['coupon_note'], 'Weekends only' );
+same( '標頭、優惠碼都不收進字串表', array_values( array_filter( $query->inserted, static fn( $s ) => 1 === preg_match( '/組 |× |優惠/u', $s ) ) ), [] );
+[ $out ] = $echo( '/cart', $envelope( $cart ), [ '花語 &amp; 香氛' => 'Flowers &amp; scents', '套組優惠：花語 &amp; 香氛' => 'Our flower deal' ] );
+same( '店家填了組合名稱：跟著用；整句填過的用整句', [ $out['data']['items']['k1']['combo_head'], $out['data']['totals']['breakdown'][0]['title'] ], [ '[Bundle] Flowers & scents × 1 set', 'Our flower deal' ] );
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'breakdown' => [ [ 'title' => '優惠券：夏季優惠', 'level' => 'coupon' ] ], 'coupon_note' => '限週末使用' ] ), [ '限週末使用' => 'Weekends only' ] );
+same( '結帳試算的折扣明細與優惠券說明', $out['data'], [ 'breakdown' => [ [ 'title' => 'Coupon: 夏季優惠', 'level' => 'coupon' ] ], 'coupon_note' => 'Weekends only' ] );
+$summary = '<div class="ys-ec-summary-row"><span class="ys-ec-summary-label" style="color:#666;">優惠促銷：花語 &amp; 香氛</span></div><div class="ys-ec-summary-row"><span class="ys-ec-summary-label">優惠券：夏季 優惠</span></div><span class="ys-ec-summary-value">$600<small>商品 $500 ＋ 運費 $100</small></span>';
+$words   = static fn( string $html ): array => array_values( array_filter( array_map( 'trim', explode( '|', (string) preg_replace( '/<[^>]+>/', '|', $html ) ) ) ) );
+[ $out, $query ] = $echo( '/checkout/review', $envelope( [ 'summary_html' => $summary ] ) );
+same( '結帳摘要整段重畫', $words( $out['data']['summary_html'] ), [ 'Promotion: 花語 &amp; 香氛', 'Coupon: 夏季 優惠', '$600', 'Product $500 + Shipping $100' ] );
+same( '結帳摘要整段重畫：字串表只收單獨的名稱', $query->inserted, [ '花語 &amp; 香氛' ] );
+// 店家在 TranslatePress 的 Gettext 字串填過這兩句：頁面第一次打開用店家的，重畫也要一樣
+$GLOBALS['wpdb'] = new class() {
+    public string $prefix = 'wp_';
+    public function prepare( $query, ...$args ) { return $query . '|' . implode( '|', $args ); }
+    public function get_var( $sql ) { return explode( '|', $sql )[1]; }
+    public function get_results( $sql ) {
+        $rows = [ '優惠促銷：%s' => 'Deal: %s', '優惠券折扣（%s）' => 'Code %s', '再加購 $%s 即享' => 'Only $%s to go for', '再買 $%1$s 即享 %2$s' => 'Unlock %2$s with NT$%1$s more', '未滿 $1' => 'Under $1' ];
+        return array_map( static fn( $zh, $en ) => (object) [ 'original' => $zh, 'translated' => $en, 'plural_form' => 0, 'context' => null ], array_keys( $rows ), $rows );
+    }
+};
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'summary_html' => $summary ] ) );
+same( '店家的 Gettext 譯文優先：結帳摘要', $words( $out['data']['summary_html'] )[0], 'Deal: 花語 &amp; 香氛' );
+[ $out ] = $echo( '/orders/lookup', $envelope( [ 'coupon_discount_display' => [ 'label' => '優惠券折扣（夏季優惠）' ] ] ) );
+same( '店家的 Gettext 譯文優先：查單', $out['data']['coupon_discount_display']['label'], 'Code 夏季優惠' );
+// YS CART 3.0.7 把句子裡的「$」寫成「NT$」；TranslatePress 記的原文還是「$」
+$amounts = static fn( string $symbol ): string => "<p>再加購 {$symbol}500 即享</p><p>再買 {$symbol}1,200 即享 滿額折</p><p>未滿 {$symbol}1</p>";
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'summary_html' => $amounts( 'NT$' ) ] ) );
+same( '店家的 Gettext 譯文優先：句子裡的金額寫 NT$', $words( $out['data']['summary_html'] ), [ 'Only NT$500 to go for', 'Unlock 滿額折 with NT$1,200 more', 'Under NT$1' ] );
+[ $out ] = $echo( '/checkout/review', $envelope( [ 'summary_html' => $amounts( '$' ) ] ) );
+same( '店家的 Gettext 譯文優先：句子裡的金額寫 $', $words( $out['data']['summary_html'] ), [ 'Only $500 to go for', 'Unlock 滿額折 with NT$1,200 more', 'Under $1' ] );
+unset( $GLOBALS['wpdb'] );
+$found = [
+    'discount_rows_display'   => [ [ 'label' => '套組優惠：花語 & 香氛', 'amount' => '−$50' ] ],
+    'coupon_discount_display' => [ 'label' => '優惠券折扣（夏季優惠）', 'amount' => '−$10' ],
+    'coupon_code_display'     => '優惠碼（夏季優惠）',
+    'shipping_display'        => '免運費（夏季優惠）',
+    'coupon_note'             => [ 'text' => '限週末使用', 'at' => 'coupon' ],
+];
+[ $out, $query ] = $echo( '/orders/lookup', $envelope( $found ), [ '限週末使用' => 'Weekends only' ] );
+same( '查單', $out['data'], [
+    'discount_rows_display'   => [ [ 'label' => 'Bundle discount: 花語 & 香氛', 'amount' => '−$50' ] ],
+    'coupon_discount_display' => [ 'label' => 'Coupon discount (夏季優惠)', 'amount' => '−$10' ],
+    'coupon_code_display'     => 'Promo code (夏季優惠)',
+    'shipping_display'        => 'Free shipping (夏季優惠)',
+    'coupon_note'             => [ 'text' => 'Weekends only', 'at' => 'coupon' ],
+] );
+same( '查單：優惠碼不收進字串表', $query->inserted, [] );
+
+echo "\n== 2e. 收件資料的「已存地址」 ==\n";
+$saved = [ 'addresses' => [ 'saved' => [ [ 'id' => 1, 'label' => '預設地址', 'recipient_name' => '預設地址' ], [ 'id' => 2, 'label' => '公司', 'recipient_name' => '王小明' ] ], 'default' => [ 'id' => 1, 'label' => '預設地址' ] ] ];
+[ $out, $query ] = $echo( '/account/bootstrap', $envelope( $saved ), [ '公司' => 'Company' ] );
+same( '系統給的名稱翻，顧客自己取的與收件人不動', $out['data'], array_replace_recursive( $saved, [ 'addresses' => [ 'saved' => [ [ 'label' => 'Default address' ] ], 'default' => [ 'label' => 'Default address' ] ] ] ) );
+same( '顧客自己取的名稱沒有送去查', array_values( array_intersect( $query->looked_up, [ '公司', '王小明' ] ) ), [] );
+
+echo "\n== 2f. 沒有內建譯文的語言：帶數字、日期的句子只收原句型 ==\n";
+$heads = [ 'items' => [ 'a' => [ 'combo_head' => '【套組】花語 & 香氛 × 1 組' ], 'b' => [ 'combo_head' => '【套組】花語 & 香氛 × 12 組', 'combo_note' => '套組內' ] ] ];
+[ $out, $query ] = $echo( '/cart', $envelope( $heads ), [], 'ja' );
+same( '沒有譯文：畫面照原文', $out['data'], $heads );
+sort( $query->inserted );
+$want = [ '【套組】%1$s × %2$d 組', '套組內', '花語 &amp; 香氛' ];
+sort( $want );
+same( '沒有譯文：字串表收原句型、組合名稱、沒有代入值的句子各一筆', array_values( array_unique( $query->inserted ) ), $want );
+[ $out, $query ] = $echo( '/cart', $envelope( $heads ), [ '【套組】%1$s × %2$d 組' => '【セット】%1$s × %2$d セット', '花語 &amp; 香氛' => '花 &amp; 香り', '【套組】花語 &amp; 香氛 × 12 組' => '一ダース' ], 'ja' );
+same( '填了原句型：每一種組數都用得到；整句填過的用整句', array_column( $out['data']['items'], 'combo_head' ), [ '【セット】花 & 香り × 1 セット', '一ダース' ] );
+[ $out ] = $echo( '/cart', $envelope( $heads ), [ '【套組】%1$s × %2$d 組' => '【セット】%1$s' ], 'ja' );
+same( '原句型的譯文少了佔位符：照原文', array_column( $out['data']['items'], 'combo_head' ), array_column( $heads['items'], 'combo_head' ) );
+$date = [ '下次扣款日：原本 2026/12/20 → 恢復後 2027/01/20。' ];
+[ $out, $query ] = $echo( '/account/subscriptions/5/reactivate', [ 'success' => false, 'code' => 'x', 'message' => '', 'data' => [ 'lines' => $date ] ], [], 'ja' );
+t( '恢復訂閱的說明：日期不進字串表', 1 === count( $query->inserted ) && 0 === preg_match( '/\d{4}/', $query->inserted[0] ) && $date === $out['data']['lines'], implode( '、', $query->inserted ) );
+[ $out ] = $echo( '/cart', $envelope( $heads ), [ '花語 &amp; 香氛' => 'X' ], 'zh_TW' );
+same( '中文頁不動', $out['data'], $heads );
 
 echo "\n== 3. 不在範圍的 ==\n";
 $other = $envelope( [ 'title' => '經典耳環', 'orders' => [ [ 'status_display' => '處理中' ] ] ], [], '處理中' );

@@ -12,6 +12,7 @@ namespace YangSheep\TPAddons;
 
 use YangSheep\TPAddons\Admin\YSTPAddonsAdmin;
 use YangSheep\TPAddons\Admin\YSTPAddonsAjaxHandler;
+use YangSheep\TPAddons\Database\YSTPAddonsSettingsRepo;
 use YangSheep\TPAddons\Database\YSTPAddonsTableMaker;
 use YangSheep\TPAddons\Support\YSTPAddonsModules;
 
@@ -95,6 +96,7 @@ class YSTPAddonsPlugin {
         $current = get_option( 'ys_tp_schema_version', '0' );
         if ( version_compare( $current, YS_TP_VERSION, '<' ) ) {
             YSTPAddonsTableMaker::create_tables();
+            YSTPAddonsSettingsRepo::seal_secrets();
             update_option( 'ys_tp_schema_version', YS_TP_VERSION );
         }
     }

@@ -16,6 +16,9 @@
  *   算起的完整路徑，見 NAME_PATHS。YS CART 模板以 esc_html() 輸出這些名稱，TranslatePress 首次渲染時以頁面上的寫法
  *   查字串表；送翻前比照轉換，查到的就是首次渲染同一筆譯文。沒有譯文時回原值，一個字元都不改
  * - 迷你購物車重畫組合購列的標頭與小字（combo_head、combo_note、combo_limit_note）也只認完整路徑，當純文字欄位翻，見 TEXT_PATHS
+ * - 套組標頭與折扣列名稱（LABEL_PATHS）先由 YSTPAddonsBuiltinTranslation::labels() 比對，與頁面上同一列的字相同；優惠碼照原字，不收進字串表
+ * - 沒有內建譯文的語言（日文等）：帶數字、日期、名稱的句子改送原句型與名稱各一筆（「【套組】%1$s × %2$d 組」「花語三件組」），回來再代入，
+ *   不會每一種組數、金額、日期各存一筆；店家填過整句譯文的照用，見 split_sentences()
  * - 購物車行的選項列（option_lines，例「大杯：原味 ×2」）不交給 TranslatePress，由 YSTPAddonsBuiltinTranslation::option_lines()
  *   比對，與頁面上同一列的字相同，見 OPTION_PATHS；沒有內建譯文的語言照舊不動
  * - SDK 結帳回應的購物車行（data.cart.items）的商品名、規格名稱、組合小字比照購物車行處理
@@ -57,6 +60,12 @@ class YSTPAddonsRestTranslation {
     /** 欄位種類：名稱（前端以文字顯示；送翻前轉成頁面上的寫法，譯文解回 HTML 實體） */
     private const KIND_NAME = 'name';
 
+    /** 欄位種類：一句話，裡面可能有代入的數字、日期、名稱（處理同純文字；沒有內建譯文的語言拆成原句型與名稱） */
+    private const KIND_SENTENCE = 'sentence';
+
+    /** 欄位種類：固定字接上名稱或優惠碼（套組標頭、折扣列名稱；不是這種寫法的值照名稱處理） */
+    private const KIND_LABEL = 'label';
+
     /** 欄位種類：選項列（裡面可能有顧客自己填的內容；只查，不送翻） */
     private const KIND_OPTION = 'option';
 
@@ -64,8 +73,7 @@ class YSTPAddonsRestTranslation {
      * 名稱欄位的完整路徑（從回應最外層算起的鍵；null＝任一鍵）
      *
      * 購物車快照（GET /cart 與購物車寫入路由的 data）裡，迷你購物車重畫用到的商品名 items.*.title、
-     * 規格名稱 items.*.variant_label、溫層分頁的溫層名稱 partitions.*.title，以及購物車頁重畫折扣列時
-     * 讀的折扣明細名稱 totals.breakdown.*.title（活動名、會員等級折扣、「優惠券：代碼」）。
+     * 規格名稱 items.*.variant_label、溫層分頁的溫層名稱 partitions.*.title；優惠券說明 totals.coupon_note。
      * 0.18.5：SDK 結帳（POST /checkout/bootstrap）回應的購物車行在 data.cart.items，結帳頁品項表讀同樣的
      * title、variant_label，比照購物車行處理。其他位置的 title、name 不算（data.cart 的 partitions、totals 也不算）。
      */
@@ -73,9 +81,39 @@ class YSTPAddonsRestTranslation {
         [ 'data', 'items', null, 'title' ],
         [ 'data', 'items', null, 'variant_label' ],
         [ 'data', 'partitions', null, 'title' ],
-        [ 'data', 'totals', 'breakdown', null, 'title' ],
+        [ 'data', 'totals', 'coupon_note' ],
         [ 'data', 'cart', 'items', null, 'title' ],
         [ 'data', 'cart', 'items', null, 'variant_label' ],
+    ];
+
+    /**
+     * 固定字接上名稱或優惠碼的欄位（寫法同 NAME_PATHS）
+     *
+     * 迷你購物車重畫的套組標頭 items.*.combo_head（例：【套組】花語三件組 × 1 組；結帳啟動資料在 cart.items）；購物車頁重畫折扣列的
+     * 折扣明細名稱 totals.breakdown.*.title（活動名、會員等級折扣、「套組優惠：名稱」「優惠券：代碼」）。
+     */
+    private const LABEL_PATHS = [
+        [ 'data', 'items', null, 'combo_head' ],
+        [ 'data', 'cart', 'items', null, 'combo_head' ],
+        [ 'data', 'totals', 'breakdown', null, 'title' ],
+    ];
+
+    /** 只在這種路由認的（寫法同 LABEL_PATHS）。結帳試算：折扣明細名稱；訂單查詢：活動折扣列、優惠券折扣列、只記錄代碼的券、免運費那一行 */
+    private const GROUP_LABEL_PATHS = [
+        'checkout' => [ [ 'data', 'breakdown', null, 'title' ] ],
+        'orders'   => [
+            [ 'data', 'discount_rows_display', null, 'label' ],
+            [ 'data', 'coupon_discount_display', 'label' ],
+            [ 'data', 'coupon_code_display' ],
+            [ 'data', 'shipping_display' ],
+        ],
+    ];
+
+    /** 系統給收件地址的名稱：只有這個值翻，顧客自己取的名稱不送翻、不收進字串表 */
+    private const SYSTEM_NAME       = '預設地址';
+    private const SYSTEM_NAME_PATHS = [
+        [ 'data', 'addresses', 'saved', null, 'label' ],
+        [ 'data', 'addresses', 'default', 'label' ],
     ];
 
     /**
@@ -83,15 +121,13 @@ class YSTPAddonsRestTranslation {
      *
      * 迷你購物車重畫組合購列時顯示的小字 items.*.combo_note（例：套組內、連動配件）；SDK 結帳回應的
      * 購物車行 cart.items.*.combo_note 是同一個欄位。其他位置的 combo_note 不算。
-     * 0.18.6：同一列的套組標頭 combo_head（例：【套組】花語三件組 × 1 組）、不能用折扣與優惠券的小字 combo_limit_note；
+     * 0.18.6：同一列不能用折扣與優惠券的小字 combo_limit_note；
      * 折扣列下面的同一句小字 combo_notes（組鍵 => 句子）在購物車與結帳啟動資料的 totals、結帳試算的 data。
      */
     private const TEXT_PATHS = [
         [ 'data', 'items', null, 'combo_note' ],
-        [ 'data', 'items', null, 'combo_head' ],
         [ 'data', 'items', null, 'combo_limit_note' ],
         [ 'data', 'cart', 'items', null, 'combo_note' ],
-        [ 'data', 'cart', 'items', null, 'combo_head' ],
         [ 'data', 'cart', 'items', null, 'combo_limit_note' ],
         [ 'data', 'totals', 'combo_notes', null ],
         [ 'data', 'combo_notes', null ],
@@ -103,31 +139,32 @@ class YSTPAddonsRestTranslation {
         [ 'data', 'cart', 'items', null, 'option_lines' ],
     ];
 
-    /** 會員中心、訂單路由另外認的純文字欄位（路由第一段 => 鍵名）：訂單狀態、付款方式名稱、運費那一行 */
+    /** 會員中心、訂單路由另外認的純文字欄位（路由第一段 => 鍵名）：訂單狀態、付款方式名稱 */
     private const GROUP_TEXT_KEYS = [
         'account' => [ 'status_display' ],
-        'orders'  => [ 'status_display', 'status_label', 'payment_method_title', 'shipping_display' ],
+        'orders'  => [ 'status_display', 'status_label', 'payment_method_title' ],
     ];
 
     /**
      * 會員中心、訂單查詢、型錄路由的名稱欄位（路由第一段 => 完整路徑，寫法同 NAME_PATHS）
      *
      * 會員中心：更改收件資料視窗裡，目前的物流方式與可以改選的物流方式。
-     * 訂單查詢：活動折扣列（活動名稱、「套組優惠：名稱」）、預購列的商品名與規格。
+     * 結帳試算、訂單查詢：優惠券說明；訂單查詢另有預購列的商品名與規格。
      * 型錄：搜尋結果與商品列表的商品名、規格彈窗的商品名、分類與品牌名稱。
      * 貨號、網址代稱、規格選項（前台用來比對的鍵）、熱門關鍵字（點下去就拿來搜尋的字）不翻。
      */
     private const GROUP_NAME_PATHS = [
-        'account' => [
+        'account'  => [
             [ 'data', 'shipping_method_label' ],
             [ 'data', 'methods', null, 'title' ],
         ],
-        'orders'  => [
-            [ 'data', 'discount_rows_display', null, 'label' ],
+        'checkout' => [ [ 'data', 'coupon_note' ] ],
+        'orders'   => [
+            [ 'data', 'coupon_note', 'text' ],
             [ 'data', 'preorder_display', null, 'title' ],
             [ 'data', 'preorder_display', null, 'variant_label' ],
         ],
-        'catalog' => [
+        'catalog'  => [
             [ 'data', null, 'title' ],
             [ 'data', 'categories', null, 'name' ],
             [ 'data', 'brands', null, 'name' ],
@@ -138,23 +175,26 @@ class YSTPAddonsRestTranslation {
     /**
      * 只在某一種路由認的純文字欄位（路由第一段 => 完整路徑，寫法同 TEXT_PATHS）
      *
-     * 會員中心：取消訂閱沒有做完時接在訊息後面的說明、恢復訂閱時內容變了重新顯示的每一行。
-     * 結帳：回到結帳頁時，已成立那張訂單的付款說明；結帳設定裡的分期選項。
-     * 訂單查詢：已取消的訂單店家還在核對款項時的付款狀態、會員折扣與優惠券折扣的名稱。
+     * 會員中心：取消訂閱沒有做完時接在訊息後面的說明、恢復訂閱時內容變了重新顯示的每一行、
+     * 提前續訂確認視窗的每一行與確認鈕。
+     * 結帳：回到結帳頁時，已成立那張訂單的付款說明；結帳設定裡的分期選項；結帳試算給的一起購買小字（YS CART 3.0.7，
+     * 換運送或付款方式後，結帳頁照它換商品下面的「套組內」「其中 N 件在套組內」）。
+     * 訂單查詢：已取消的訂單店家還在核對款項時的付款狀態、會員折扣的名稱。
      */
     private const GROUP_TEXT_PATHS = [
         'account'  => [
             [ 'data', 'step', 'hints', null ],
             [ 'data', 'lines', null ],
+            [ 'data', 'confirm' ],
         ],
         'checkout' => [
             [ 'data', 'payment', 'note' ],
+            [ 'data', 'combo_rows', null, 'note' ],
             [ 'data', 'config', 'ysEcCheckout', 'installment_options', null, 'label' ],
             [ 'data', 'config', 'ysEcCheckout', 'shopline_installment_options', null, 'label' ],
         ],
         'orders'   => [
             [ 'data', 'payment_note' ],
-            [ 'data', 'coupon_discount_display', 'label' ],
             [ 'data', 'tier_discount_display', 'label' ],
             [ 'data', 'preorder_display', null, 'text' ],
             [ 'data', 'preorder_display', null, 'note' ],
@@ -281,17 +321,25 @@ class YSTPAddonsRestTranslation {
         $overridden = false;
         try {
             // 以送出的寫法去重：同一個原值在名稱欄位與文字欄位的送法可能不同
-            $strings = [];
-            $options = [];
-            $this->walk( $result, static function ( string $value, string $kind ) use ( &$strings, &$options ): string {
+            $strings   = [];
+            $options   = [];
+            $labels    = [];
+            $sentences = [];
+            $this->walk( $result, static function ( string $value, string $kind ) use ( &$strings, &$options, &$labels, &$sentences ): string {
                 if ( self::KIND_OPTION === $kind ) {
                     $options[ $value ] = true;
+                } elseif ( self::KIND_LABEL === $kind ) {
+                    $labels[ $value ] = true;
                 } else {
-                    $strings[ self::prepare( $value, $kind ) ] = true;
+                    $sent             = self::prepare( $value, $kind );
+                    $strings[ $sent ] = true;
+                    if ( self::KIND_SENTENCE === $kind ) {
+                        $sentences[ $sent ] = true;
+                    }
                 }
                 return $value;
             } );
-            if ( [] === $strings && [] === $options ) {
+            if ( [] === $strings && [] === $options && [] === $labels ) {
                 return $result;
             }
 
@@ -312,12 +360,30 @@ class YSTPAddonsRestTranslation {
             }
 
             self::$translating = true;
+            $labels = array_map( 'strval', array_keys( $labels ) );
+            $named  = [] === $labels ? [] : YSTPAddonsBuiltinTranslation::labels( $labels, $target['language'] );
+            foreach ( $labels as $label ) {
+                if ( ! isset( $named[ $label ] ) ) {
+                    $sent               = self::prepare( $label, self::KIND_LABEL );
+                    $strings[ $sent ]   = true;
+                    $sentences[ $sent ] = true;
+                }
+            }
+            $split   = $this->split_sentences( array_map( 'strval', array_keys( $sentences ) ), $target['language'] );
+            $strings = array_diff_key( $strings, $split );
+            foreach ( $split as [ $template, $values ] ) {
+                $strings += array_fill_keys( array_filter( [ $template, ...$values ], [ YSTPAddonsBuiltinPack::class, 'has_chinese' ] ), true );
+            }
             $map     = [] === $strings ? [] : $this->translate_strings( $render, array_map( 'strval', array_keys( $strings ) ) );
+            $map    += array_filter( array_map( static fn( array $one ): ?string => self::fill_template( $one[0], $one[1], $map ), $split ), 'is_string' );
             $options = [] === $options ? [] : YSTPAddonsBuiltinTranslation::option_lines( array_map( 'strval', array_keys( $options ) ), $target['language'] );
 
-            return $this->walk( $result, static function ( string $value, string $kind ) use ( $map, $options ): string {
+            return $this->walk( $result, static function ( string $value, string $kind ) use ( $map, $options, $named ): string {
                 if ( self::KIND_OPTION === $kind ) {
                     return $options[ $value ] ?? $value;
+                }
+                if ( self::KIND_LABEL === $kind && isset( $named[ $value ] ) ) {
+                    return $named[ $value ];
                 }
                 $sent = self::prepare( $value, $kind );
                 return isset( $map[ $sent ] ) ? self::finish( $value, $sent, $map[ $sent ], $kind ) : $value;
@@ -448,7 +514,9 @@ class YSTPAddonsRestTranslation {
                 continue;
             }
             if ( is_string( $value ) ) {
-                $kind = $this->path_kind( $path, $key ) ?? $list_kind ?? $this->kind_of( $key );
+                $kind = self::SYSTEM_NAME === $value && self::matches_any( array_merge( $path, [ $key ] ), self::SYSTEM_NAME_PATHS )
+                    ? self::KIND_TEXT
+                    : $this->path_kind( $path, $key ) ?? $list_kind ?? $this->kind_of( $key );
                 if ( null !== $kind && self::translatable( $value ) ) {
                     $node[ $key ] = $visit( $value, $kind );
                 }
@@ -479,8 +547,8 @@ class YSTPAddonsRestTranslation {
     }
 
     /**
-     * 依完整路徑決定的種類：在 NAME_PATHS（與這種路由的 GROUP_NAME_PATHS）是名稱、在 TEXT_PATHS（GROUP_TEXT_PATHS）是純文字，
-     * 都不在回 null（改依鍵名判斷）
+     * 依完整路徑決定的種類：在 NAME_PATHS（與這種路由的 GROUP_NAME_PATHS）是名稱、在 LABEL_PATHS（GROUP_LABEL_PATHS）是固定字接名稱、
+     * 在 TEXT_PATHS（GROUP_TEXT_PATHS）是一句話，都不在回 null（改依鍵名判斷）
      *
      * @param array<int|string> $path 從回應最外層到父節點的鍵
      * @param int|string        $key  字串自己的鍵
@@ -490,8 +558,11 @@ class YSTPAddonsRestTranslation {
         if ( self::matches_any( $full, self::NAME_PATHS ) || self::matches_any( $full, self::GROUP_NAME_PATHS[ $this->group ] ?? [] ) ) {
             return self::KIND_NAME;
         }
+        if ( self::matches_any( $full, self::LABEL_PATHS ) || self::matches_any( $full, self::GROUP_LABEL_PATHS[ $this->group ] ?? [] ) ) {
+            return self::KIND_LABEL;
+        }
         if ( self::matches_any( $full, self::TEXT_PATHS ) || self::matches_any( $full, self::GROUP_TEXT_PATHS[ $this->group ] ?? [] ) ) {
-            return self::KIND_TEXT;
+            return self::KIND_SENTENCE;
         }
         return null;
     }
@@ -569,6 +640,69 @@ class YSTPAddonsRestTranslation {
             return false;
         }
         return false === stripos( $value, self::SEGMENT_TAG );
+    }
+
+    /**
+     * 沒有內建譯文的語言：帶代入值的句子拆成 [ 原句型, 代入值 ]；店家填過整句譯文的、不認得的不列
+     *
+     * 原句型用英文那包的原文（「【套組】%1$s × %2$d 組」）。有內建譯文的語言不拆：句型在內建譯文裡，不會收進字串表。
+     * 內建譯文載入失敗時也不拆：照整句送翻，店家的譯文照常有效。
+     *
+     * @param list<string> $sentences 送出的寫法
+     * @return array<string, array{0: string, 1: list<string>}>
+     */
+    private function split_sentences( array $sentences, string $language ): array {
+        if ( [] === $sentences ) {
+            return [];
+        }
+        try {
+            $pack = null === YSTPAddonsBuiltinPacks::for_language( $language ) ? YSTPAddonsBuiltinPacks::for_language( 'en' ) : null;
+        } catch ( \Throwable $e ) {
+            $pack = null;
+        }
+        if ( null === $pack ) {
+            return [];
+        }
+        $own = YSTPAddonsStoreTranslations::find( $sentences, $language );
+        $out = [];
+        foreach ( $sentences as $sentence ) {
+            $found = isset( $own[ $sentence ] ) ? null : $pack->template( $sentence );
+            if ( null !== $found ) {
+                $out[ $sentence ] = $found;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * 原句型的譯文代入原本的值（值有譯文的用譯文）；原句型沒有譯文、或譯文的佔位符和原句型不同時回 null（照原文顯示）
+     *
+     * @param list<string>          $values 照原句型裡出現的先後
+     * @param array<string, string> $map    送出的字串 => 譯文
+     */
+    private static function fill_template( string $template, array $values, array $map ): ?string {
+        $translated = $map[ $template ] ?? $template;
+        if ( $translated === $template || self::placeholders( $translated ) !== self::placeholders( $template ) ) {
+            return null;
+        }
+        $pattern = '/%(?:(\d+)\$)?[sd]|%%/';
+        $by_key  = [];
+        $next    = 0;
+        preg_match_all( $pattern, $template, $found, PREG_SET_ORDER );
+        foreach ( $found as $m ) {
+            if ( '%%' !== $m[0] ) {
+                $key              = '' !== ( $m[1] ?? '' ) ? (int) $m[1] : ++$next;
+                $by_key[ $key ] ??= (string) array_shift( $values );
+            }
+        }
+        $next = 0;
+        return (string) preg_replace_callback( $pattern, static function ( array $m ) use ( $by_key, $map, &$next ): string {
+            if ( '%%' === $m[0] ) {
+                return '%';
+            }
+            $value = $by_key[ '' !== ( $m[1] ?? '' ) ? (int) $m[1] : ++$next ] ?? '';
+            return $map[ $value ] ?? $value;
+        }, $translated );
     }
 
     /**
@@ -920,11 +1054,11 @@ class YSTPAddonsRestTranslation {
     /**
      * 送去翻譯的寫法
      *
-     * 名稱欄位比照 YS CART 模板以 esc_html() 轉成頁面上的寫法（例：' 變 &#039;、& 變 &amp;），
+     * 名稱欄位（含固定字接名稱的）比照 YS CART 模板以 esc_html() 轉成頁面上的寫法（例：' 變 &#039;、& 變 &amp;），
      * TranslatePress 首次渲染時就是用這個寫法查字串表。其他欄位原樣送出。
      */
     private static function prepare( string $value, string $kind ): string {
-        if ( self::KIND_NAME !== $kind ) {
+        if ( ! in_array( $kind, [ self::KIND_NAME, self::KIND_LABEL ], true ) ) {
             return $value;
         }
         return function_exists( 'esc_html' ) ? (string) esc_html( $value ) : htmlspecialchars( $value, ENT_QUOTES, 'UTF-8', false );
